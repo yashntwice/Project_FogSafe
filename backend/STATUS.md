@@ -1,15 +1,16 @@
-# FogSafe road backend status
+# FogSafe release verification
 
-The root README defines the five product modules. BACKEND.md documents the seven IAM-protected API routes and Sydney deployment commands.
+## Current AWS-backed build
 
-| Module | Implemented | Pending |
-| --- | --- | --- |
-| Location monitoring | Open-Meteo current and hourly visibility, temperature, humidity, wind, dew point and weather code. Lambda stores current estimates in DynamoDB. | Field validation against road observations. |
-| Route detection | OSRM road geometry, distance and travel time, eight samples per route with arrival-time visibility and an insufficient-data state. Checkpoints favor mapped driving maneuvers, and other samples are marked as forecast points. | Coverage evaluation. |
-| Prediction | 24-hour visibility forecast classified with the README thresholds, including deterioration and improvement indicators. | Labeled historical data, trained Random Forest and accuracy evaluation. |
-| Alerts | Pre-journey warnings, upcoming zones, weather deterioration and possible departure improvements. Position updates trigger checks. DynamoDB records advisories and SNS publishes them. A live pre-journey advisory reached a confirmed SQS subscriber. | Road background polling, voice or browser notifications, email delivery and duplicate-delivery checks. |
-| Journey planning | Route alternatives, coverage, estimated fog exposure, stored journeys and GPS progress. | Frontend comparison and end-to-end driving demo. |
+The deployed Lambda was updated to match the backend source in commit `dc3d177`. The live weather endpoint returned an available airport observation and 24 forecast hours for the test location.
 
-On 2026-12-19, all 17 local tests passed and the separate `fogsafe-road-live` stack reached `CREATE_COMPLETE` in `ap-southeast-2`. The IAM-protected [road API](https://emc997a1a8.execute-api.ap-southeast-2.amazonaws.com) retrieved Delhi weather and a 24-hour forecast from Open-Meteo. A Sacramento-area comparison returned two routes with Open-Meteo coverage at all eight checkpoints on each route. The smoke test read back weather, journey and advisory records from DynamoDB and matched the pre-journey SNS message ID to the message received by a confirmed temporary SQS subscriber. The test subscription and queue were removed afterward.
+The browser created a journey through the deployed API (HTTP 201) and retrieved it (HTTP 200). A consistent read from the deployed DynamoDB table confirmed the same journey ID, `3b156f0da5cf4bf2986727a32be09ca8`. The test used the `fogsafe-road-live` stack in `ap-southeast-2`.
 
-The live deployment used a locally translated SAM template and the `fogsafe-road-cloudformation` service role after CloudFormation rejected the CLI session token during resource creation. The earlier `fogsafe-road` attempt rolled back. Use `fogsafe-road-live` for the road deployment.
+An earlier AWS smoke test confirmed a qualifying SNS advisory arrived at a temporary SQS subscriber. The test subscription and queue were removed after verification. The current journey test verified API and DynamoDB integration. It did not retest SNS delivery.
+
+## Evidence for the recording
+
+1. Start the frontend with the AWS API proxy using the command in the [README](../README.md).
+2. In browser DevTools, open **Network**, start a journey, and show the successful `POST /journeys` response and its `journey_id`.
+3. In the DynamoDB console, open the stack's journey table and show the matching item. Use a sample journey so no personal travel data appears.
+4. Switch to **Demo Drive** to show moving simulated GPS and advance fog warnings. The in-app demo banner identifies the simulated readings.

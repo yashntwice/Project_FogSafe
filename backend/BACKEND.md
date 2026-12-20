@@ -1,6 +1,6 @@
 # FogSafe backend API
 
-The repository root README defines the product requirements. Deploy the SAM template from this directory using Python 3.12 and the AWS SAM CLI.
+See the [submission README](../README.md) for the product walkthrough and local setup. Deploy the SAM template from this directory using Python 3.12 and the AWS SAM CLI. Read the stack's `ApiUrl` output to connect the local frontend proxy.
 
 ```powershell
 sam build
@@ -11,7 +11,7 @@ All endpoints use AWS IAM request signing. The road stack provisions RoadWeather
 
 | Endpoint | Input | Result |
 | --- | --- | --- |
-| GET /weather | latitude and longitude query parameters | Latest hourly model estimate, source, timestamp, visibility, temperature, humidity, dew point, wind speed in m/s, weather code, and prototype risk. Saves the result in RoadWeather. |
+| GET /weather | Latitude and longitude query parameters, plus optional `include_forecast=1` and `include_observation=1` | Latest hourly model estimate and risk, with an optional 24-hour forecast and nearby airport observation. Saves the result in RoadWeather. |
 | GET /forecast | latitude and longitude query parameters | Next 24 hourly estimates, next-hour deterioration indicator, potential improvement time. |
 | POST /routes/analyze | origin, destination, optional departure_iso | Road geometry, route alternatives, distance, duration, eight samples per route, visibility exposure and coverage. Intermediate samples use OSRM driving maneuvers where available. Other samples are marked as forecast points. |
 | POST /routes/compare | Same input, optional `compare_departures: true` | Alternatives for comparison by distance, time, coverage, and fog exposure. With departure comparison enabled, each route reports whether a 30-, 60-, or 90-minute delay within the departure window improves the forecast. |
@@ -36,7 +36,7 @@ For the in-page Street View window in My journey, set `FOGSAFE_GOOGLE_MAPS_EMBED
 
 Thresholds follow the prototype in the root README. Missing or invalid visibility produces INSUFFICIENT_DATA. Overall road safety requires additional information about traffic, road conditions, and official guidance. Humidity never substitutes for a visibility measurement.
 
-The backend returns rule-based forecast advisories. A trained Random Forest requires labeled historical visibility data and evaluation. Frontend maps, voice delivery, road journey scheduling, and continuous background weather checks remain further integration work. Road zone checks currently run when the frontend posts a position.
+The backend returns rule-based forecast advisories. Road zone checks run when the frontend posts a position. The frontend renders the maps and delivers browser voice alerts. The default local server simulates AWS persistence and publishing. Use `--api-url` to exercise the deployed Lambda, DynamoDB, and SNS flow.
 
 Road alerts are recorded in RoadAlerts. Repeated advisories share a conditional key. An ambiguous SNS response can produce duplicate delivery on retry.
 

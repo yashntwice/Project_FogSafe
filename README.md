@@ -1,345 +1,67 @@
-# FogSafe: Your Intelligent Fog Safety Companion
-## Detailed Problem Description
+# FogSafe
 
-Fog is a major weather-related hazard that significantly reduces visibility, making travelling dangerous, especially during winter.
+**Fog visibility forecasts and advance warnings for road journeys.**
 
-During dense fog, drivers struggle to identify vehicles approaching from the front or travelling ahead, traffic signals and road signs, pedestrians crossing roads, dangerous curves and obstacles, road boundaries and lane marking and many other challenges. These challenges increase the risk of road accidents, vehicle collisions, traffic congestion and delays.
+Fog can form partway through a drive, hours after departure. FogSafe estimates visibility at points along each route using the time the driver is expected to reach them. Drivers can compare routes and departure times, see where visibility may deteriorate, and find mapped fuel and rest stops ahead.
 
-**The main problem is that people often lack accurate, location-specific, real-time information about fog conditions and the potential dangers ahead**.
+## What to evaluate
 
-Although traditional weather applications provide general weather forecasts, they may not provide sufficiently detailed information about visibility conditions on individual roads.
+| Screen | What to try |
+| --- | --- |
+| **Check fog** | Search for a location and review the visibility estimate, hourly forecast, and nearby airport observation when available. |
+| **Plan a route** | Compare available driving routes by travel time, forecast coverage, and fog exposure. Switch between route checkpoints and turn-by-turn directions. Use **Best Time to Leave** to compare departure options and **Show Nearby Fuel & Rest Stops** to preview stops on the route map. |
+| **My journey** | Use live GPS or run **Demo Drive**. Watch the vehicle advance, the local risk change, warnings appear ahead of fog, and the stop list update as the vehicle moves. |
+| **Safety alerts** | Review the advisory history. Voice alerts can be set to English, Hindi, Marathi, or Bengali, or turned off. |
 
-Our project aims to address this problem (particularly the roadways) using technology.
+## Run locally
 
-## Our Proposed Solution
+From the repository root with Python 3.12 or newer:
 
-FogSafe will be a web-based road travel assistance application powered by artificial intelligence, weather data and AWS cloud services.
+```powershell
+python -m pip install boto3
+python backend/local_server.py
+```
 
-It will help users:
-✅ Check fog conditions before starting a journey.
+Open [FogSafe on localhost](http://127.0.0.1:8000). This mode uses in-memory storage and simulated SNS publishing. Routing, weather, and map services require internet access. The demo drive supplies simulated GPS and visibility so judges can see changing conditions while stationary.
 
-✅ Identify potentially dangerous fog zones along their route.
+## Judge walkthrough
 
-✅ View current and predicted visibility conditions.
+1. Open **Plan a route**, enter an origin and destination, and compare the available routes. Navi Mumbai to Srinagar gives a longer route for showing multiple forecasts.
+2. Select a route and click **Start Journey**. For the AWS recording, do this through the AWS-backed server and capture the successful journey creation and the matching DynamoDB item.
+3. Click **Demo Drive**. The two-minute drive shows clear conditions, mist, dense fog, and clear conditions again. Watch for the advance warning while the vehicle is still approaching the fog zone, then compare it with the current visibility badge as the vehicle enters.
+4. Open the stop finder and click **Show on map** for a stop. The inline map shows the planned route and the stop pin. It also shows the vehicle position when available. The demo continues and passed stops are removed as progress updates.
 
-✅ Receive location-based safety notifications.
+## AWS architecture
 
-✅ Compare routes based on available fog information.
+```text
+Browser → local SigV4 proxy → Amazon API Gateway → AWS Lambda
+                                             Lambda → Amazon DynamoDB
+                                             Lambda → Amazon SNS
+```
 
-✅ Access practical safety recommendations during foggy weather.
+- **API Gateway** exposes IAM-protected weather, route, journey, and position endpoints.
+- **Lambda** combines OSRM route geometry with Open-Meteo visibility forecasts, assesses risk at checkpoint arrival times, and checks for upcoming fog when a journey position arrives.
+- **DynamoDB** stores weather snapshots, journeys, and advisory records. Advisory keys help deduplicate repeat warnings.
+- **SNS** publishes qualifying advisories to configured subscribers. Browser voice alerts are a frontend feature.
 
-** Our Main Idea **
+For the demo with deployed AWS resources, use an AWS identity with permission to invoke the API. Replace the URL with the `ApiUrl` output of your stack:
 
-Instead of simply telling users that fog exists, FogSafe will help them understand where fog may affect their journey, when conditions may worsen and what precautions they should consider.
+```powershell
+python backend/local_server.py --port 8088 --api-url 'https://YOUR_API_ID.execute-api.ap-southeast-2.amazonaws.com' --region ap-southeast-2
+```
 
-### Five Main Features of FogSafe
+Open [the AWS-backed demo](http://127.0.0.1:8088). The proxy signs requests server-side. See the [backend setup and API reference](backend/BACKEND.md) and [release verification](backend/STATUS.md) for the checks performed and the evidence to capture.
 
-This project has around five integrated modules.
+## Data and limitations
 
-#### 🌫️ Module 1: Real-Time Fog Monitoring
-What does it do?
+- **Weather:** Open-Meteo supplies modeled visibility. Nearby airport observations add context where available. Roadside visibility can vary between forecast checkpoints.
+- **Routing and stops:** OSRM supplies route geometry. OpenStreetMap supplies map and stop data. Off-route distances are straight-line estimates. Check the stop entrance, access, and opening hours locally.
+- **Risk bands:** Low above 1,000 m, moderate 500–1,000 m, high 200–499 m, and very high below 200 m. Missing visibility is shown as insufficient data.
+- **Warning timing:** Demo warnings follow scripted lead times. Live warnings depend on GPS updates, forecast coverage, and the distance to the next sampled point. Follow official road guidance and observed conditions.
 
-The application retrieves weather information from available APIs and monitoring sources.
+## Run tests
 
-We will monitor:
-
-Atmospheric visibility
-
-Temperature
-
-Relative humidity
-
-Wind speed
-
-Weather 
-
-Location
-
-Observation time
-
-Example
-
-A user opens FogSafe in Delhi.
-
-The dashboard displays:
-
-Location: Delhi
-
-Temperature:	8°C
-
-Humidity:	96%
-
-Visibility:	120 metres
-
-Fog Risk:	Very High
-
-Last Updated	06:30
-
-Technical Implementation
-
-Data flow:
-
-Weather API → AWS Lambda → DynamoDB → FogSafe Dashboard
-
-For the hackathon, we can integrate OpenWeather or Open-Meteo, subject to the availability and quality of visibility data.
-
-#### 🛣️ Module 2: Smart Route Fog Detection
-
-This should be our main innovative feature.
-
-Suppose someone plans to travel from Delhi to Agra.
-
-They enter:
-
-Starting location: Delhi
-
-Destination: Agra
-
-FogSafe displays the route on a map.
-
-It then analyses available weather information at multiple geographical points along the journey.
-
-Example
-
-Route Section	Estimated Fog Risk
-
-Delhi:	Moderate
-
-Faridabad:	High
-
-Palwal:	Very High
-
-Mathura:	High
-
-Agra:	Low
-
-These are hypothetical classifications for demonstration.
-
-How will it work?
-
-Step 1: The user enters a starting point and destination.
-
-Step 2: A routing service generates the road route.
-
-Step 3: The backend identifies sample points along the route.
-
-Step 4: The system retrieves nearby visibility observations and forecasts.
-
-Step 5: Our fog risk engine evaluates each sampled section.
-
-Step 6: The map displays the estimated risk.
-
-Visual Indicators
-
-🟢 Low Risk
-
-🟡 Moderate Risk
-
-🟠 High Risk
-
-🔴 Very High Risk
-
-⚪ Insufficient Data
-
-The last category is essential. We should not automatically label an area as safe just because no fog data is available.
-
-Why is this innovative?
-
-Most conventional navigation applications focus on:
-
-Distance
-
-Traffic
-
-Travel time
-
-Road closures
-
-FogSafe adds weather-related visibility risk awareness to the journey-planning experience.
-
-Route-level fog estimates will depend on the geographic coverage and accuracy of our weather sources.
-
-#### 🔮 Module 3: AI-Based Fog Prediction
-
-This module answers a particularly useful question:
-
-"Will fog become more dangerous during my journey?"
-
-Consider someone planning to travel at 5:00 am.
-
-FogSafe analyses weather patterns and produces an estimated fog risk for the selected departure time.
-
-Example Forecast
-
-Location: Greater Noida
-
-Time	Predicted Fog Risk
-
-04:00	High
-
-05:00	Very High
-
-06:00	Very High
-
-07:00	High
-
-08:00	Moderate
-
-09:00	Low
-
-The user may decide to delay their journey after reviewing the forecast.
-
-How will our AI model work?
-
-Input Features
-We can use:
-
-Temperature
-
-Humidity
-
-Dew point
-
-Wind speed
-
-Recent visibility observations
-
-Time of day
-
-Historical weather patterns
-
-Geographic location
-
-Recommended Prediction Approach
-
-For the MVP, start with two components.
-
-Component A: Rule-Based Risk Engine
-
-Uses observed visibility thresholds to classify current conditions.
-
-For example:
-
-Visibility	Prototype Risk Level
-
-Above 1,000 m	Low
-
-500–1,000 m	Moderate
-
-200–500 m	High
-
-Below 200 m	Very High
-
-These thresholds are illustrative and should not be presented as official driving safety limits.
-
-Component B: Machine Learning Model
-
-After obtaining suitable training data, we can train a Random Forest model to predict fog occurrence or low-visibility risk.
-
-Python libraries:
-
-pandas
-
-scikit-learn
-
-NumPy
-
-joblib
-
-We need historical visibility labels to train and validate this model properly. Humidity alone is not enough to establish whether dense fog is occurring.
-
-#### 🚨 Module 4: Intelligent Fog Alert System
-
-This module helps drivers stay informed throughout their journey.
-
-Alert Type 1: Pre-Journey Warning
-
-Before starting a journey:
-
-⚠️ Dense fog has been reported near Palwal. Visibility may be significantly reduced along your planned route.
-
-Alert Type 2: Upcoming Fog Zone
-
-While travelling:
-
-🌫️ Warning: A low-visibility area has been identified approximately 5 km ahead. Reduce speed appropriately and maintain a safe following distance.
-
-The distance shown must come from route geometry and reliable location data.
-
-Alert Type 3: Weather Deterioration
-
-⚠️ Visibility conditions are forecast to deteriorate along your route during the next hour.
-
-Alert Type 4: Safer Departure Time
-
-🕒 Forecast conditions may improve after 09:00. Consider delaying your journey if possible.
-
-Driving Safety Considerations
-
-Our alerts should be:
-
-Short
-
-Clearly prioritised
-
-Delivered through voice when appropriate
-
-Designed to minimise driver distraction
-
-During active driving, the application should avoid requiring interaction with a screen.
-
-AWS Implementation
-
-We can use:
-
-AWS Lambda for alert logic
-
-Amazon SNS for supported notification delivery
-
-Amazon DynamoDB for alert records
-
-A web notification or audio interface for the demonstration
-
-#### Module 5: Fog-Aware Journey Planning
-
-This module combines all the previous features.
-
-Imagine there are two possible routes.
-
-Route A
-
-Distance: 180 km
-
-Expected duration: 3 hours
-
-Fog risk: High
-
-Route B
-
-Distance: 205 km
-
-Expected duration: 3 hours 35 minutes
-
-Fog risk: Moderate
-
-FogSafe would display both routes and their estimated fog exposure.
-
-However, it should not automatically declare Route B safer.
-
-Why?
-
-Because overall road safety also depends on:
-
-Road conditions
-
-Traffic
-
-Road closures
-
-Lighting
-
-Weather data accuracy
-
-Visibility observations
-
-For the hackathon, we should provide a route comparison and fog exposure advisory, allowing users to make informed decisions.
+```powershell
+$env:PYTHONPATH = 'backend/src'
+python -m unittest discover -s backend/tests -v
+```
