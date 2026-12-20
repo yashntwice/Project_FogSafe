@@ -65,3 +65,7 @@ Open [the AWS-backed demo](http://127.0.0.1:8088). The proxy signs requests serv
 $env:PYTHONPATH = 'backend/src'
 python -m unittest discover -s backend/tests -v
 ```
+
+## License
+
+FogSafe is released under the [MIT License](LICENSE).
