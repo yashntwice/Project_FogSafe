@@ -183,6 +183,7 @@
     </aside>
 
     <aside class="dashboard-side">
+      <div class="dashboard-map-stack">
       <section id="journey-street-view" class="card side-card journey-street-view" aria-labelledby="journey-street-view-title" hidden>
         <h2 id="journey-street-view-title">Street View</h2>
         <div class="journey-street-view-window">
@@ -211,6 +212,15 @@
       </div>
         </div>
       </section>
+      <section class="card side-card" aria-labelledby="route-summary-title">
+        <h2 id="route-summary-title">Along your route</h2>
+        <p id="route-summary-status" class="hint">Plan a route to see visibility at its checkpoints.</p>
+        <div class="route-summary-track">
+          <ul id="route-summary" class="route-summary"></ul>
+        </div>
+      </section>
+      </div>
+      <div class="dashboard-details-grid">
       <section class="card side-card fog-watch" aria-labelledby="watch-title">
         <div class="side-card-heading">
           <h2 id="watch-title">Fog watch</h2>
@@ -225,13 +235,6 @@
         <div class="verdict-actions">
           <button type="button" class="btn-chip" id="watch-voice">Voice</button>
           <button type="button" class="btn-chip" id="watch-notifications">Notifications</button>
-        </div>
-      </section>
-      <section class="card side-card" aria-labelledby="route-summary-title">
-        <h2 id="route-summary-title">Along your route</h2>
-        <p id="route-summary-status" class="hint">Plan a route to see visibility at its checkpoints.</p>
-        <div class="route-summary-track">
-          <ul id="route-summary" class="route-summary"></ul>
         </div>
       </section>
       <section class="card side-card" aria-labelledby="checklist-title">
@@ -252,6 +255,7 @@
         <button type="button" class="btn-chip" id="briefing-gps" aria-describedby="gps-help" disabled>Sync with GPS</button>
         <p id="gps-help" class="hint">Start a journey to use GPS.</p>
       </section>
+      </div>
     </aside>
   </main>
 

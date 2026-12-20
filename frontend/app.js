@@ -1276,10 +1276,9 @@ function routeDirections(route) {
   const list = createElement("ol", "driving-steps");
   const layout = createElement("div", "directions-layout");
   const preview = createElement("div", "directions-preview");
-  const caption = createElement("p", "hint", "Choose a turn to view it here.");
   const mapElement = createElement("div", "directions-map");
   mapElement.setAttribute("aria-label", "Selected turn map");
-  preview.append(caption, mapElement);
+  preview.appendChild(mapElement);
   let turnMap;
   let turnMarker;
   const showTurn = (step, row) => {
@@ -1310,10 +1309,9 @@ function routeDirections(route) {
       });
     }
     turnMap.invalidateSize();
-    turnMap.setView([location[1], location[0]], 17);
+    turnMap.setView([location[1], location[0]], 16);
     turnMarker?.remove();
     turnMarker = L.circleMarker([location[1], location[0]], { radius: 8, color: "#0b7cd0", fillOpacity: 1 }).addTo(turnMap);
-    caption.textContent = drivingInstruction(step);
     list.querySelectorAll("li").forEach(item => item.classList.toggle("active-turn", item === row));
     list.querySelectorAll("button").forEach(button => button.setAttribute("aria-pressed", String(button.closest("li") === row)));
   };
@@ -1373,6 +1371,8 @@ function nearestTrackPoint(track, lat, lon) {
   return nearest;
 }
 
+let workingStopEndpoint;
+
 async function mappedStopsBefore(track, start, end) {
   const corridor = trackSection(track, start, end);
   if (!corridor.length) return [];
@@ -1389,18 +1389,32 @@ async function mappedStopsBefore(track, start, end) {
   if (east - west > 180) throw new Error("Stop lookup crosses the international date line");
   const box = `(${bounds.map(value => value.toFixed(5)).join(",")})`;
   const query = `[out:json][timeout:8];(nwr["amenity"~"^(fuel|cafe)$"]${box};nwr["highway"~"^(services|rest_area)$"]${box};);out center;`;
-  let endpoint = "https://maps.vk.com/osm/tools/overpass/api/interpreter";
+  const globalEndpoint = "https://maps.mail.ru/osm/tools/overpass/api/interpreter";
+  let endpoint = globalEndpoint;
   if (south >= 5 && north <= 37 && west >= 65 && east <= 100) {
     endpoint = "https://ovp.dresel.systems/api-as/interpreter";
   } else if (south >= 24 && north <= 50 && west >= -125 && east <= -66) {
     endpoint = "https://ovp.dresel.systems/api-na/interpreter";
   }
-  const response = await fetch(`${endpoint}?data=${encodeURIComponent(query)}`, {
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!response.ok) throw new Error("Stop lookup unavailable");
-  const data = await response.json();
-  if (data.remark || !Array.isArray(data.elements)) throw new Error("Incomplete stop lookup");
+  const endpoints = [...new Set([workingStopEndpoint, endpoint, globalEndpoint,
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter"].filter(Boolean))];
+  let data;
+  for (const provider of endpoints) {
+    try {
+      const response = await fetch(`${provider}?data=${encodeURIComponent(query)}`, {
+        signal: AbortSignal.timeout(6500),
+      });
+      if (!response.ok) continue;
+      const payload = await response.json();
+      if (payload.remark || !Array.isArray(payload.elements)) continue;
+      data = payload;
+      workingStopEndpoint = provider;
+      break;
+    } catch {
+      // Try the next provider if this one times out or cannot be reached.
+    }
+  }
+  if (!data) throw new Error("Stop lookup unavailable");
   const places = [];
   for (const item of data.elements) {
     const { lat, lon } = item.center || item;
@@ -1408,61 +1422,230 @@ async function mappedStopsBefore(track, start, end) {
     const match = nearestTrackPoint(track, lat, lon);
     if (match.offset > 0.65 || match.distance < start || match.distance > end) continue;
     const type = item.tags?.amenity === "fuel" ? "Fuel station" : item.tags?.amenity === "cafe" ? "Café" : "Rest area";
-    const name = item.tags?.name || type;
+    const tags = item.tags || {};
+    const name = (tags.name || tags.brand || tags.operator || type).replace(/\s*;\s*/g, " / ");
     if (places.some(place => place.name === name && haversineKm(place.lat, place.lon, lat, lon) < 0.15)) continue;
-    places.push({ lat, lon, name, type, distance: match.distance });
+    const street = [tags["addr:housenumber"], tags["addr:street"] || tags["addr:place"]].filter(Boolean).join(" ");
+    const address = tags["addr:full"] || [...new Set([street, tags["addr:suburb"],
+      tags["addr:city"] || tags["addr:town"] || tags["addr:village"], tags["addr:postcode"]].filter(Boolean))].join(", ");
+    places.push({ lat, lon, name, type, address, hours: tags.opening_hours, distance: match.distance, offset: match.offset });
   }
   return places.sort((a, b) => b.distance - a.distance).slice(0, 4);
 }
 
-function stopSearchPanel(route, samples = [], progress = 0) {
-  const fog = samples.find(sample => ["HIGH", "VERY_HIGH"].includes(sample.weather?.risk_state));
-  const preceding = fog && (route.samples || []).findLast(sample => sample.distance_km < fog.distance_km);
-  const end = fog ? (preceding?.distance_km ?? 0) - 0.25 : Math.min(routeTrack(route).at(-1)?.distance || 0, progress + 12);
-  const start = Math.max(progress, end - 12);
-  const panel = createElement("div", "route-planning-tool");
-  if (end <= start) {
-    panel.appendChild(createElement("p", "hint", "High fog risk starts too close to suggest a stop before it."));
-    return panel;
+let stopMapPreview;
+
+function updateStopMapVehicle() {
+  const preview = stopMapPreview;
+  const position = document.body.classList.contains("journey-view") && state.vehicleMarker?.getLatLng();
+  if (!preview?.frame.isConnected) return;
+  if (position) {
+    preview.vehicle.setLatLng(position).addTo(preview.map);
+  } else {
+    preview.vehicle.remove();
   }
-  const button = createElement("button", "btn-secondary", fog ? "Find Stops Before Heavy Fog" : "Show Nearby Fuel & Rest Stops");
+}
+
+function toggleStopMapPreview(item, button, place, track) {
+  if (stopMapPreview?.button === button) {
+    stopMapPreview.frame.remove();
+    stopMapPreview.note.remove();
+    button.setAttribute("aria-expanded", "false");
+    button.textContent = "Show on map";
+    stopMapPreview.button = null;
+    return;
+  }
+  if (!stopMapPreview) {
+    const frame = createElement("div", "inline-stop-map map-frame");
+    item.appendChild(frame);
+    const map = L.map(frame, { zoomControl: true });
+    const focus = createElement("button", "btn-chip", "Zoom to stop");
+    focus.type = "button";
+    const viewControl = L.control({ position: "topleft" });
+    L.DomEvent.disableClickPropagation(focus);
+    viewControl.onAdd = () => focus;
+    viewControl.addTo(map);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(map);
+    const note = createElement("p", "route-stop-location", "Blue line: planned route. Pin: stop location. Use a signed entrance or legal turn. Road access from your lane is unverified.");
+    stopMapPreview = { frame, map, note, focus, route: L.polyline([], { color: "#0b7cd0", weight: 5 }).addTo(map),
+      marker: L.marker([place.lat, place.lon]).addTo(map),
+      vehicle: L.circleMarker([0, 0], { radius: 7, color: "#fff", fillColor: "#0b7cd0", fillOpacity: 1 })
+        .bindTooltip("Journey position"), button: null };
+  }
+  const preview = stopMapPreview;
+  if (preview.button) {
+    preview.button.setAttribute("aria-expanded", "false");
+    preview.button.textContent = "Show on map";
+  }
+  item.append(preview.frame, preview.note);
+  preview.frame.setAttribute("aria-label", `Map of ${place.name}`);
+  preview.map.invalidateSize({ pan: false });
+  preview.route.setLatLngs(track.map(({ lat, lon }) => [lat, lon]));
+  const bounds = preview.route.getBounds().extend([place.lat, place.lon]);
+  preview.marker.setLatLng([place.lat, place.lon]).unbindTooltip()
+    .bindTooltip(createElement("span", "", place.name), { permanent: true, direction: "auto" });
+  updateStopMapVehicle();
+  if (preview.map.hasLayer(preview.vehicle)) {
+    bounds.extend(preview.vehicle.getLatLng());
+  }
+  const fitStopAndVehicle = () => {
+    const position = preview.map.hasLayer(preview.vehicle) ? preview.vehicle.getLatLng() : null;
+    const vehicleDistance = position ? nearestTrackPoint(track, position.lat, position.lng).distance : place.distance;
+    const from = Number.isFinite(vehicleDistance) ? vehicleDistance : place.distance;
+    const nearby = trackSection(track, Math.max(0, Math.min(from, place.distance) - 0.45), Math.max(from, place.distance) + 0.45);
+    const stopBounds = L.latLngBounds([...nearby, [place.lat, place.lon]]);
+    if (position) stopBounds.extend(position);
+    preview.map.fitBounds(stopBounds, { padding: [30, 28], maxZoom: 16, animate: false });
+  };
+  fitStopAndVehicle();
+  preview.focus.textContent = "Full route";
+  preview.focus.onclick = () => {
+    const zoomIn = preview.focus.textContent !== "Full route";
+    if (zoomIn) {
+      fitStopAndVehicle();
+    } else {
+      preview.map.fitBounds(bounds, { padding: [18, 18], maxZoom: 17 });
+    }
+    preview.focus.textContent = zoomIn ? "Full route" : preview.map.hasLayer(preview.vehicle) ? "Vehicle to stop" : "Zoom to stop";
+  };
+  preview.button = button;
+  button.setAttribute("aria-expanded", "true");
+  button.textContent = "Hide map";
+}
+
+function stopSearchPanel(route, samples = [], progress = 0) {
+  const track = routeTrack(route);
+  const panel = createElement("div", "route-planning-tool route-stop-search");
+  panel.stopRoute = route;
+  const button = createElement("button", "btn-secondary");
   button.type = "button";
   const status = createElement("p", "hint");
   status.setAttribute("role", "status");
   const list = createElement("ul", "route-stop-options");
+  const results = [];
+  let selectedStopMarker;
+  let lastSearch;
+  const nextFogDistance = () => {
+    if (state.demoDrive?.journey.route === route) {
+      const stage = DEMO_STAGES.find(item => item.start > state.demoDrive.elapsed && item.risk === "VERY_HIGH");
+      return stage ? track.at(-1).distance * stage.start / DEMO_DURATION_MS : null;
+    }
+    return samples.find(sample => sample.distance_km >= progress && ["HIGH", "VERY_HIGH"].includes(sample.weather?.risk_state))?.distance_km ?? null;
+  };
+  panel.refreshStops = (nextSamples, nextProgress) => {
+    samples = nextSamples;
+    progress = state.demoDrive?.journey.route === route
+      ? (track.at(-1)?.distance || 0) * state.demoDrive.elapsed / DEMO_DURATION_MS
+      : nextProgress;
+    const label = nextFogDistance() !== null ? "Find Stops Before Heavy Fog" : "Show Nearby Fuel & Rest Stops";
+    if (button.textContent !== label) button.textContent = label;
+    const hadResults = results.length > 0;
+    for (let index = results.length - 1; index >= 0; index--) {
+      const result = results[index];
+      if (result.distance < progress) {
+        if (result.item.contains(stopMapPreview?.frame)) {
+          stopMapPreview.frame.remove();
+          stopMapPreview.button = null;
+        }
+        if (result.marker === selectedStopMarker) selectedStopMarker = null;
+        result.marker?.removeFrom(state.stopLayer);
+        result.item.remove();
+        results.splice(index, 1);
+      } else {
+        result.refresh();
+      }
+    }
+    if (hadResults && !results.length) status.textContent = "You passed these stops.";
+    if (!results.length && lastSearch && !button.disabled && progress > lastSearch.progress &&
+        (hadResults || (progress - lastSearch.progress >= 2 && Date.now() - lastSearch.time >= 12000))) {
+      button.click();
+    }
+  };
+  panel.refreshStops(samples, progress);
   button.addEventListener("click", async () => {
+    lastSearch = { progress, time: Date.now() };
+    const fogDistance = nextFogDistance();
+    const limit = fogDistance === null ? track.at(-1)?.distance || 0 : fogDistance - 0.25;
+    const isDemo = state.demoDrive?.journey.route === route;
+    const demoLookAhead = isDemo ? (track.at(-1)?.distance || 0) * 6000 / DEMO_DURATION_MS : 0;
+    const start = progress + Math.min(demoLookAhead, Math.max(0, (limit - progress) / 2));
+    if (limit <= start) {
+      status.textContent = fogDistance !== null ? "No room to look for a stop before the fog zone." : "No route remaining to search.";
+      return;
+    }
     button.disabled = true;
     status.textContent = "Looking for mapped places to pull off the road…";
     list.replaceChildren();
+    results.length = 0;
+    selectedStopMarker = null;
     state.stopLayer?.clearLayers();
     try {
-      const places = await mappedStopsBefore(routeTrack(route), start, end);
+      let places = [];
+      for (let offset = 0; offset < 36 && start + offset < limit && !places.length; offset += 12) {
+        const segmentStart = Math.max(progress, start + offset);
+        const segmentEnd = Math.min(limit, start + offset + 12);
+        if (segmentStart >= segmentEnd) continue;
+        places = (await mappedStopsBefore(track, segmentStart, segmentEnd)).filter(place => place.distance >= progress);
+        if (!panel.isConnected) return;
+      }
       if (!panel.isConnected) return;
       status.textContent = places.length
         ? "Mapped places near your route. Check access, parking, and opening hours before choosing a stop."
-        : "OpenStreetMap found no places in the approach area searched.";
+        : "No mapped stops found in the stretch searched ahead.";
       for (const place of places) {
         const item = document.createElement("li");
-        const link = createElement("a", "", place.name);
-        link.href = `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=17/${place.lat}/${place.lon}`;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        item.append(link, document.createTextNode(` · ${place.type} near route km ${place.distance.toFixed(1)}`));
+        const offset = place.offset < 0.02 ? "Beside the route" : `~${Math.round(place.offset * 1000)} m from the route (straight line)`;
+        const positionLabels = [];
+        const result = { distance: place.distance, item, refresh: () => {
+          const ahead = place.distance - progress;
+          const text = `${ahead < 0.05 ? "Near your position on the route" : `${ahead.toFixed(1)} km ${progress > 0 ? "ahead" : "from the route start"}`} · ${offset}`;
+          for (const label of positionLabels) if (label.textContent !== text) label.textContent = text;
+        } };
+        const addressLabels = [];
+        const appendDetails = target => {
+          const position = createElement("div", "route-stop-location");
+          const address = createElement("div", "route-stop-location", place.address || "See map for location");
+          addressLabels.push(address);
+          positionLabels.push(position);
+          target.append(address, position);
+          if (place.hours) target.appendChild(createElement("div", "route-stop-location", `Listed hours · ${place.hours}`));
+        };
+        const heading = createElement("div", "route-stop-heading");
+        const label = createElement("span", "");
+        label.appendChild(createElement("strong", "", place.name));
+        if (place.name !== place.type) label.appendChild(document.createTextNode(` · ${place.type}`));
+        heading.appendChild(label);
+        item.appendChild(heading);
+        appendDetails(item);
         list.appendChild(item);
         if (state.stopLayer) {
           const popup = createElement("div");
-          popup.append(createElement("strong", "", place.name), createElement("p", "", `${place.type} · near route km ${place.distance.toFixed(1)}. Check access and opening hours.`));
-          const marker = L.circleMarker([place.lat, place.lon], {
+          popup.appendChild(createElement("strong", "", place.name));
+          appendDetails(popup);
+          result.marker = L.circleMarker([place.lat, place.lon], {
             radius: 9, color: "#e2e8f0", weight: 2, fillColor: "#38bdf8", fillOpacity: 1, bubblingMouseEvents: false,
           }).addTo(state.stopLayer).bindPopup(popup).bindTooltip(`${place.type}: ${place.name}`);
           const view = createElement("button", "btn-chip", "Show on map");
           view.type = "button";
+          view.setAttribute("aria-expanded", "false");
           view.addEventListener("click", () => {
-            state.map.setView([place.lat, place.lon], 16);
-            marker.openPopup();
-            document.getElementById("map").scrollIntoView({ block: "center", behavior: "smooth" });
+            selectedStopMarker?.setStyle({ radius: 9, fillColor: "#38bdf8", weight: 2 }).closeTooltip();
+            toggleStopMapPreview(item, view, place, track);
+            selectedStopMarker = stopMapPreview.button === view ? result.marker : null;
+            selectedStopMarker?.setStyle({ radius: 11, fillColor: "#facc15", weight: 3 }).bringToFront().openTooltip();
           });
-          item.appendChild(view);
+          heading.appendChild(view);
+        }
+        results.push(result);
+        result.refresh();
+        if (!place.address) {
+          resolveRemotePlaceName(place.lat, place.lon, true).then(name => {
+            if (!item.isConnected || !name) return;
+            const area = name.split(", ").slice(0, 2).join(", ");
+            for (const label of addressLabels) label.textContent = area.startsWith("Near ") ? area : `Near ${area}`;
+          });
         }
       }
     } catch {
@@ -1846,6 +2029,7 @@ function updateVehicleMarker(lat, lon) {
     state.vehicleMarker.setLatLng([lat, lon]);
   }
   state.vehicleMarker.bindPopup(`<strong>${state.demoDrive ? "Demo vehicle · simulated GPS" : "Active Vehicle"}</strong><br>Progress: ${(state.activeJourney?.progressKm || 0).toFixed(1)} km`);
+  updateStopMapVehicle();
   renderJourneyStreetView();
 }
 
@@ -1948,16 +2132,15 @@ function formatFogEta(journey, samples) {
   return `Next fog zone in ${distKm.toFixed(1)} km`;
 }
 
-const DEMO_DURATION_MS = 90000;
-const DEMO_WARNING_LEAD_MS = 7000;
+const DEMO_DURATION_MS = 120000;
 const DEMO_STAGES = [
   { start: 0, visibility: 3000, label: "Clear section", speed: 65, risk: "LOW",
     notice: { voiceKey: "DEMO_START", priority: "info", message: "Demo drive started. Simulated GPS is moving along your selected road." } },
-  { start: 22500, visibility: 700, label: "Mist section", speed: 42, risk: "MODERATE",
+  { start: 35000, warningLead: 21000, visibility: 700, label: "Mist section", speed: 42, risk: "MODERATE",
     warning: { voiceKey: "DEMO_MIST", priority: "warning", message: "Demo warning: mist ahead. Sample visibility is 700 metres. Increase following distance." } },
-  { start: 40500, visibility: 120, label: "Dense fog section", speed: 25, risk: "VERY_HIGH",
+  { start: 65000, warningLead: 27000, visibility: 120, label: "Dense fog section", speed: 25, risk: "VERY_HIGH",
     warning: { voiceKey: "DEMO_DENSE_FOG", priority: "critical", message: "Demo urgent warning: dense fog ahead. Sample visibility is 120 metres. Consider waiting in a place away from traffic." } },
-  { start: 63000, visibility: 4000, label: "Clear section", speed: 70, risk: "LOW",
+  { start: 90500, visibility: 4000, label: "Clear section", speed: 70, risk: "LOW",
     notice: { voiceKey: "DEMO_CLEAR", priority: "info", message: "Demo update: you have passed the simulated fog zone. Sample visibility has improved to 4 kilometres." } },
 ];
 
@@ -2046,7 +2229,7 @@ function startDemoDrive() {
     const stage = stageAt(demo.elapsed);
     const upcoming = DEMO_STAGES.find(item => item.start > demo.elapsed);
     const secondsToNext = upcoming ? Math.ceil((upcoming.start - demo.elapsed) / 1000) : null;
-    const warning = upcoming?.warning && upcoming.start - demo.elapsed <= DEMO_WARNING_LEAD_MS ? upcoming.warning : null;
+    const warning = upcoming?.warning && upcoming.start - demo.elapsed <= upcoming.warningLead ? upcoming.warning : null;
     const announcement = warning && warning !== demo.warning ? warning
       : stage !== demo.stage ? stage.notice : null;
     journey.speedKmh = stage.speed;
@@ -2216,7 +2399,9 @@ function renderActiveJourneyPanel(errorText) {
   }
 
   card.appendChild(createSafetyBox(activeRisk, journey.vehicle));
-  const stops = stopSearchPanel(journey.route, currentSamples, progressKm);
+  const openStopPanel = statusEl.querySelector(".route-stop-search");
+  const stops = openStopPanel?.stopRoute === journey.route ? openStopPanel : stopSearchPanel(journey.route, currentSamples, progressKm);
+  stops.refreshStops(currentSamples, progressKm);
   if (stops) card.appendChild(stops);
 
   if (errorText) {
@@ -2376,10 +2561,12 @@ function renderJourneyPreview(journey) {
     forecast.replaceChildren();
     if (!sample) return;
     const localDate = new Date(sample.expected_arrival_iso).toLocaleDateString([], { month: "short", day: "numeric" });
-    forecast.appendChild(createElement("p", "hint", `Arrival forecast · ${localDate} · ${formatLocalTime(sample.expected_arrival_iso)} · Open-Meteo visibility prediction`));
+    forecast.appendChild(createElement("h3", "checkpoint-section-title", "Predicted Weather at Arrival"));
+    forecast.appendChild(createElement("p", "hint", `Expected arrival: ${localDate}, ${formatLocalTime(sample.expected_arrival_iso)} · Open-Meteo visibility prediction`));
     forecast.appendChild(createCheckpointWeather(sample.weather || {}));
     forecast.appendChild(checkpointStreetView(sample));
     const current = createElement("section", "journey-current-weather");
+    current.appendChild(createElement("h3", "checkpoint-section-title", "Current Weather (Live Now)"));
     current.appendChild(createElement("p", "hint", "Loading current weather at this checkpoint…"));
     forecast.appendChild(current);
     const query = new URLSearchParams({
@@ -2391,12 +2578,16 @@ function renderJourneyPreview(journey) {
       const stamp = new Date(weather.timestamp_iso);
       const time = Number.isNaN(stamp.getTime()) ? "Time unavailable" : stamp.toLocaleString();
       current.replaceChildren(
-        createElement("p", "hint", `Current weather · ${time} · your timezone · Visibility from nearby airport reports; other readings from Open-Meteo`),
+        createElement("h3", "checkpoint-section-title", "Current Weather (Live Now)"),
+        createElement("p", "hint", `Observed: ${time} (your timezone) · Visibility from nearby airport reports; other readings from Open-Meteo`),
         createCheckpointWeather(weather)
       );
     }).catch(() => {
       if (request !== previewRequest || !current.isConnected) return;
-      current.replaceChildren(createElement("p", "hint", "Current weather is temporarily unavailable for this checkpoint."));
+      current.replaceChildren(
+        createElement("h3", "checkpoint-section-title", "Current Weather (Live Now)"),
+        createElement("p", "hint", "Current weather is temporarily unavailable for this checkpoint.")
+      );
     });
   };
   select.value = journey.previewIndex ?? "";
