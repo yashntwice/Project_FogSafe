@@ -80,6 +80,10 @@ body {
   cursor: pointer;
 }
 
+#voice-language { max-width: 100%; color-scheme: dark; }
+body.light-mode #voice-language { color-scheme: light; }
+#voice-status { flex-basis: 100%; text-align: end; }
+
 .status-pill {
   font-size: 0.75rem;
   font-weight: 600;

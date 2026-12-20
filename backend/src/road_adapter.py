@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -41,6 +42,11 @@ def airport_observation(location):
                     continue
                 raw_report = row.get("rawOb", "")
                 relation = "GREATER_THAN" if visibility.endswith("+") else "REPORTED"
+                metric_visibility = re.search(r"\b(\d{4})(?:NDV)?\b", raw_report)
+                if "SM" not in raw_report and metric_visibility:
+                    metres = int(metric_visibility.group(1))
+                    if metres == 9999:
+                        metres, relation = 10000, "GREATER_THAN"
                 if "M1/4SM" in raw_report:
                     relation = "LESS_THAN"
                 candidates.append({"status": "AVAILABLE", "station_id": row["icaoId"],
@@ -56,44 +62,74 @@ def airport_observation(location):
         return {"status": "UNAVAILABLE"}
 
 
-def read_json(url):
-    with urlopen(url, timeout=3) as response:
-        raw = response.read(2_000_001)
-    if len(raw) > 2_000_000:
+def read_json(url, max_bytes=2_000_000, timeout=3):
+    with urlopen(url, timeout=timeout) as response:
+        raw = response.read(max_bytes + 1)
+    if len(raw) > max_bytes:
         raise ValueError("Provider response exceeds size limit")
     return json.loads(raw)
 
 
-def weather_series(location):
-    fields = ["visibility", "temperature_2m", "relative_humidity_2m", "dew_point_2m",
+def weather_series(location, airport_visibility=True):
+    fields = ["temperature_2m", "relative_humidity_2m", "dew_point_2m",
               "wind_speed_10m", "wind_direction_10m", "weather_code", "is_day"]
+    fields.append("visibility")
     query = urlencode({"latitude": location["latitude"], "longitude": location["longitude"],
                        "hourly": ",".join(fields), "forecast_days": 3, "past_days": 1,
                        "timezone": "UTC", "wind_speed_unit": "ms"})
     payload = read_json(os.environ.get("WEATHER_API_URL", "https://api.open-meteo.com/v1/forecast") + "?" + query)
     hourly = payload["hourly"]
+    observation = airport_observation(location) if airport_visibility else None
+    now = datetime.now(UTC)
+    current_hour = now.replace(minute=0, second=0, microsecond=0)
     rows = []
     for index, stamp in enumerate(hourly["time"]):
         row = {field: hourly[field][index] if field in hourly else None for field in fields}
         row.update(timestamp_iso=parse_timestamp(stamp + "+00:00").isoformat(), source="open-meteo",
                    data_kind="MODEL_FORECAST", fetched_at=datetime.now(UTC).isoformat())
+        if not airport_visibility:
+            row.update(visibility_source="open-meteo", visibility_kind="MODEL_FORECAST")
+            rows.append(row)
+            continue
+        row["forecast_visibility"] = row.get("visibility")
+        row.update(visibility=None, visibility_source="aviationweather.gov",
+                   visibility_kind="AIRPORT_OBSERVATION", fog_detected=None)
+        if parse_timestamp(row["timestamp_iso"]) == current_hour:
+            row["airport_observation"] = observation
+            if observation["status"] == "AVAILABLE":
+                row.update(visibility=observation["visibility_m"],
+                           fog_detected="FG" in observation["weather_codes"],
+                           visibility_relation=observation["visibility_relation"],
+                           visibility_timestamp_iso=observation["timestamp_iso"])
         rows.append(row)
     return rows
 
 
-def weather_at(rows, when):
+def weather_at(rows, when, forecast=False):
     target = parse_timestamp(when)
     eligible = [row for row in rows if parse_timestamp(row["timestamp_iso"]) <= target < parse_timestamp(row["timestamp_iso"]) + timedelta(hours=1)]
     if not eligible:
         return {"risk_state": "INSUFFICIENT_DATA", "reason": "FORECAST_UNAVAILABLE", "timestamp_iso": target.isoformat()}
     row = eligible[-1]
+    if forecast and "forecast_visibility" in row:
+        row = {**row, "visibility": row["forecast_visibility"], "visibility_source": "open-meteo",
+               "visibility_kind": "MODEL_FORECAST", "fog_detected": None}
+        row.pop("visibility_relation", None)
+        row.pop("visibility_timestamp_iso", None)
+    if row.get("visibility_source") == "aviationweather.gov":
+        now = datetime.now(UTC)
+        if not now - timedelta(minutes=5) <= target <= now + timedelta(minutes=1):
+            row = {**row, "visibility": None, "fog_detected": None}
     return {**row, "risk_state": visibility_risk(row.get("visibility"))}
 
 
 def road_routes(origin, destination):
     coords = f"{origin['longitude']},{origin['latitude']};{destination['longitude']},{destination['latitude']}"
     base = os.environ.get("ROUTING_API_URL", "https://router.project-osrm.org").rstrip("/")
-    payload = read_json(f"{base}/route/v1/driving/{coords}?alternatives=true&overview=full&geometries=geojson&annotations=duration&steps=true")
+    payload = read_json(
+        f"{base}/route/v1/driving/{coords}?alternatives=true&overview=full&geometries=geojson&annotations=duration&steps=true",
+        max_bytes=16_000_000, timeout=8,
+    )
     if payload.get("code") != "Ok" or not payload.get("routes"):
         raise ValueError("Routing provider could not find a road route")
     return payload["routes"][:3]

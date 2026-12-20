@@ -276,6 +276,9 @@ class FogSafeRequestHandler(BaseHTTPRequestHandler):
         if method == "GET" and parsed.path == "/health":
             self._send_json(HTTPStatus.OK, {"status": "ok", "mode": "aws-proxy" if self.api_proxy else "local"})
             return
+        if method == "GET" and parsed.path == "/config/maps":
+            self._send_json(HTTPStatus.OK, {"embed_key": os.environ.get("FOGSAFE_GOOGLE_MAPS_EMBED_KEY", "").strip()})
+            return
 
         length = int(self.headers.get("Content-Length", "0") or "0")
         body = self.rfile.read(length).decode("utf-8") if length > 0 else ""

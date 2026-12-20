@@ -32,6 +32,8 @@ Departure comparisons use the Open-Meteo hourly forecasts for the same route che
 
 Open-Meteo supplies hourly model estimates and forecasts, including earlier hours for the timeline. OSRM supplies road geometry and alternatives. Set `WEATHER_API_URL` or `ROUTING_API_URL` to use compatible endpoints.
 
+For the in-page Street View window in My journey, set `FOGSAFE_GOOGLE_MAPS_EMBED_KEY` before starting `local_server.py`. Use a browser key restricted to the [Maps Embed API](https://developers.google.com/maps/documentation/embed/get-api-key) and the FogSafe site origin. The window follows the live or simulated position automatically.
+
 Thresholds follow the prototype in the root README. Missing or invalid visibility produces INSUFFICIENT_DATA. Overall road safety requires additional information about traffic, road conditions, and official guidance. Humidity never substitutes for a visibility measurement.
 
 The backend returns rule-based forecast advisories. A trained Random Forest requires labeled historical visibility data and evaluation. Frontend maps, voice delivery, road journey scheduling, and continuous background weather checks remain further integration work. Road zone checks currently run when the frontend posts a position.

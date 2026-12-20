@@ -70,6 +70,10 @@ class LocalServerTests(unittest.TestCase):
                     self.assertEqual(json.loads(res.read()), {"status": "ok", "mode": "local"})
                 with urlopen(f"{base}/") as res:
                     self.assertEqual(res.read().decode("utf-8"), "<html>FogSafe</html>")
+                for key in ("", "sample-browser-key"):
+                    with patch.dict("os.environ", {"FOGSAFE_GOOGLE_MAPS_EMBED_KEY": key}):
+                        with urlopen(f"{base}/config/maps") as res:
+                            self.assertEqual(json.loads(res.read()), {"embed_key": key})
 
                 payload = json.dumps({
                     "origin": {"latitude": 28, "longitude": 77},
@@ -87,7 +91,7 @@ class LocalServerTests(unittest.TestCase):
                 self.assertEqual(fetched["journey_id"], created["journey_id"])
 
                 now_iso = datetime.now(UTC).isoformat()
-                pos_payload = json.dumps({"latitude": 28, "longitude": 77, "timestamp_iso": now_iso}).encode("utf-8")
+                pos_payload = json.dumps({"latitude": 28, "longitude": 77, "timestamp_iso": now_iso, "speed_ms": 10}).encode("utf-8")
                 pos_req = Request(
                     f"{base}/journeys/{created['journey_id']}/position",
                     data=pos_payload,
@@ -105,10 +109,23 @@ class LocalServerTests(unittest.TestCase):
                     with urlopen(pos_req) as res:
                         pos_result = json.loads(res.read())
                     self.assertEqual(pos_result["progress_km"], 0)
-                    statuses = {item["alert_id"].split("-")[1]: item["status"] for item in pos_result["alerts"]}
-                    self.assertEqual(statuses.get("UPCOMING_FOG_ZONE"), "PUBLISHED")
+                    alerts = {item["alert_id"].split("-")[1]: item for item in pos_result["alerts"]}
+                    upcoming = alerts["UPCOMING_FOG_ZONE"]
+                    self.assertEqual(upcoming["status"], "PUBLISHED")
+                    self.assertEqual(upcoming["distance_km"], 100)
+                    self.assertEqual(upcoming["eta_minutes"], 167)
+                    statuses = {kind: item["status"] for kind, item in alerts.items()}
                     self.assertEqual(statuses.get("WEATHER_DETERIORATION"), "PUBLISHED")
                     self.assertEqual(statuses.get("DEPARTURE_TIME"), "PUBLISHED")
+
+                with patch("road_handler._outlook", return_value={
+                    "distance_km": 0,
+                    "weather": {"risk_state": "VERY_HIGH", "visibility": 150},
+                }):
+                    with urlopen(pos_req) as res:
+                        at_checkpoint = json.loads(res.read())
+                    self.assertEqual(at_checkpoint["samples"][0]["weather"]["visibility"], 150)
+                    self.assertEqual(at_checkpoint["alerts"], [])
             finally:
                 server.shutdown()
                 server.server_close()

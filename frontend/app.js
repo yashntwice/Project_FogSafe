@@ -72,11 +72,16 @@ const state = {
   routeAnalysis: null,
   selectedRouteIndex: 0,
   activeJourney: null,
+  mapPickField: null,
+  routePickMarkers: {},
+  routePickedPlaces: {},
+  demoDrive: null,
   alertHistory: loadAlertHistory(),
   alertFilter: "all",
   gpsWatchId: null,
   lastGpsSentAt: 0,
   lastGpsCoords: null,
+  wakeLock: null,
   notificationsEnabled: false,
 };
 
@@ -150,14 +155,103 @@ function createSafetyBox(riskState, vehicle) {
   return box;
 }
 
-function speakAlert(text) {
-  const toggle = document.getElementById("voice-toggle");
-  if (!toggle || !toggle.checked || !("speechSynthesis" in window) || !text) return;
+const VOICE_MESSAGES = {
+  "hi-IN": {
+    PREVIEW: "आवाज़ वाले अलर्ट हिन्दी में सुनाई देंगे।",
+    PRE_JOURNEY: "आपके तय रास्ते पर दृश्यता कम रहने का अनुमान है। निकलने से पहले मौसम की जानकारी देखें।",
+    UPCOMING_FOG_ZONE: ({ distance, minutes }) => `${distance ? `लगभग ${distance} किलोमीटर आगे` : "आगे"} दृश्यता कम रहने का अनुमान है। ${minutes ? `वहाँ पहुँचने में लगभग ${minutes} मिनट लगेंगे। ` : ""}गति कम करें और आगे की गाड़ी से सुरक्षित दूरी रखें।`,
+    WEATHER_DETERIORATION: "अगले एक घंटे में आगे के रास्ते पर दृश्यता और कम हो सकती है।",
+    DEPARTURE_TIME: "बाद में निकलने पर रास्ते के कुछ हिस्सों में दृश्यता बेहतर हो सकती है। समय बदलने से पहले पूरा पूर्वानुमान देखें।",
+    FOG_WATCH: ({ threshold, place }) => `आगे ${place ? `${place} के पास ` : ""}दृश्यता ${threshold} किलोमीटर से कम रहने का अनुमान है।`,
+    DEMO_START: "डेमो यात्रा शुरू हो गई है। गाड़ी चुने हुए रास्ते पर चलेगी।",
+    DEMO_MIST: "डेमो चेतावनी। आगे हल्का कोहरा है। अनुमानित दृश्यता सात सौ मीटर है। आगे की गाड़ी से अधिक दूरी रखें।",
+    DEMO_DENSE_FOG: "डेमो की गंभीर चेतावनी। आगे घना कोहरा है। अनुमानित दृश्यता एक सौ बीस मीटर है। यातायात से दूर किसी सुरक्षित जगह पर रुकने पर विचार करें।",
+    DEMO_CLEAR: "डेमो में कोहरे वाला हिस्सा पार हो गया है। अनुमानित दृश्यता अब चार किलोमीटर है।",
+  },
+  "mr-IN": {
+    PREVIEW: "आवाजातील सूचना मराठीत ऐकू येतील.",
+    PRE_JOURNEY: "तुमच्या नियोजित मार्गावर दृश्यमानता कमी राहण्याचा अंदाज आहे. निघण्यापूर्वी हवामानाचा अंदाज पाहा.",
+    UPCOMING_FOG_ZONE: ({ distance, minutes }) => `${distance ? `सुमारे ${distance} किलोमीटर पुढे` : "पुढे"} दृश्यमानता कमी राहण्याचा अंदाज आहे. ${minutes ? `तिथे पोहोचायला सुमारे ${minutes} मिनिटे लागतील. ` : ""}वेग कमी करा आणि पुढच्या वाहनापासून सुरक्षित अंतर ठेवा.`,
+    WEATHER_DETERIORATION: "पुढील एका तासात मार्गावरची दृश्यमानता आणखी कमी होऊ शकते.",
+    DEPARTURE_TIME: "उशिरा निघाल्यास मार्गाच्या काही भागांत दृश्यमानता सुधारू शकते. वेळ बदलण्यापूर्वी संपूर्ण अंदाज पाहा.",
+    FOG_WATCH: ({ threshold, place }) => `पुढे ${place ? `${place} जवळ ` : ""}दृश्यमानता ${threshold} किलोमीटरपेक्षा कमी राहण्याचा अंदाज आहे.`,
+    DEMO_START: "प्रात्यक्षिक प्रवास सुरू झाला आहे. वाहन निवडलेल्या मार्गावरून पुढे जाईल.",
+    DEMO_MIST: "प्रात्यक्षिक इशारा. पुढे हलके धुके आहे. अंदाजित दृश्यमानता सातशे मीटर आहे. पुढच्या वाहनापासून अधिक अंतर ठेवा.",
+    DEMO_DENSE_FOG: "प्रात्यक्षिकाचा गंभीर इशारा. पुढे दाट धुके आहे. अंदाजित दृश्यमानता एकशे वीस मीटर आहे. वाहतुकीपासून दूर सुरक्षित ठिकाणी थांबण्याचा विचार करा.",
+    DEMO_CLEAR: "प्रात्यक्षिकातील धुक्याचा भाग संपला आहे. अंदाजित दृश्यमानता आता चार किलोमीटर आहे.",
+  },
+  "bn-IN": {
+    PREVIEW: "কণ্ঠস্বরের সতর্কবার্তা এখন বাংলায় শোনা যাবে।",
+    PRE_JOURNEY: "আপনার যাত্রাপথে দৃশ্যমানতা কমতে পারে। রওনা হওয়ার আগে আবহাওয়ার পূর্বাভাস দেখে নিন।",
+    UPCOMING_FOG_ZONE: ({ distance, minutes }) => `${distance ? `প্রায় ${distance} কিলোমিটার সামনে` : "সামনে"} দৃশ্যমানতা কমতে পারে। ${minutes ? `সেখানে পৌঁছাতে প্রায় ${minutes} মিনিট লাগবে। ` : ""}গতি কমান এবং সামনের গাড়ি থেকে নিরাপদ দূরত্ব রাখুন।`,
+    WEATHER_DETERIORATION: "আগামী এক ঘণ্টায় যাত্রাপথের সামনে দৃশ্যমানতা আরও কমতে পারে।",
+    DEPARTURE_TIME: "পরে রওনা হলে যাত্রাপথের কিছু অংশে দৃশ্যমানতা ভালো হতে পারে। সময় বদলানোর আগে পুরো পূর্বাভাস দেখুন।",
+    FOG_WATCH: ({ threshold, place }) => `${place ? `${place} এর কাছে` : "সামনে"} দৃশ্যমানতা ${threshold} কিলোমিটারের নিচে নামতে পারে।`,
+    DEMO_START: "ডেমো যাত্রা শুরু হয়েছে। গাড়িটি আপনার বেছে নেওয়া পথ ধরে এগোচ্ছে।",
+    DEMO_MIST: "ডেমো সতর্কতা। সামনে হালকা কুয়াশা। দৃশ্যমানতা সাতশো মিটার। সামনের গাড়ি থেকে বেশি দূরত্ব রাখুন।",
+    DEMO_DENSE_FOG: "ডেমোর জরুরি সতর্কতা। সামনে ঘন কুয়াশা। দৃশ্যমানতা একশো বিশ মিটার। যান চলাচল থেকে দূরে নিরাপদ জায়গায় থামার কথা ভাবুন।",
+    DEMO_CLEAR: "ডেমোতে কুয়াশার অংশ পেরিয়ে এসেছেন। দৃশ্যমানতা এখন চার কিলোমিটার।",
+  },
+};
+
+const RECORDED_VOICE_LOCALES = { "mr-IN": "mr", "bn-IN": "bn" };
+const recordedVoiceAudio = new Audio();
+
+function stopVoicePlayback() {
+  window.speechSynthesis?.cancel();
+  recordedVoiceAudio.pause();
+}
+
+function speakAlert(text, key, details = {}) {
+  const selector = document.getElementById("voice-language");
+  const language = selector.value;
+  if (language === "off" || !text) return;
+  const translation = VOICE_MESSAGES[language]?.[key];
+  const localized = typeof translation === "function" ? translation(details) : translation;
+  const speech = window.speechSynthesis;
+  const status = document.getElementById("voice-status");
   try {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.0;
-    window.speechSynthesis.speak(utterance);
+    const voices = speech?.getVoices() || [];
+    const findVoice = locale => voices.find(voice => voice.lang.toLowerCase() === locale.toLowerCase())
+      || voices.find(voice => voice.lang.toLowerCase().split(/[-_]/)[0] === locale.split("-")[0]);
+    const speak = (message, locale, onerror) => {
+      const utterance = new SpeechSynthesisUtterance(message);
+      utterance.lang = locale;
+      const voice = findVoice(locale);
+      if (voice) utterance.voice = voice;
+      if (onerror) utterance.onerror = onerror;
+      speech.speak(utterance);
+    };
+    const playEnglish = () => {
+      status.textContent = speech
+        ? `Voice unavailable for ${selector.selectedOptions[0].textContent}. Playing in English.`
+        : "Voice playback is unavailable in this browser.";
+      status.hidden = false;
+      if (speech) speak(text, "en-IN");
+    };
+    const speakLocalized = () => {
+      speak(localized, language, ({ error }) => {
+        const unavailable = ["language-unavailable", "voice-unavailable", "synthesis-unavailable", "synthesis-failed", "network"];
+        if (selector.value === language && unavailable.includes(error)) playEnglish();
+      });
+    };
+    status.hidden = true;
+    stopVoicePlayback();
+    const recordingLocale = RECORDED_VOICE_LOCALES[language];
+    if (recordingLocale && localized) {
+      recordedVoiceAudio.src = `/voice/${recordingLocale}/${key}.mp3?v=2`;
+      recordedVoiceAudio.play().catch(({ name }) => {
+        if (name === "AbortError" || selector.value !== language) return;
+        if (speech && findVoice(language)) speakLocalized();
+        else playEnglish();
+      });
+    } else if (!speech || (localized && voices.length && !findVoice(language))) {
+      playEnglish();
+    } else if (localized) {
+      speakLocalized();
+    } else {
+      speak(text, "en-IN");
+    }
   } catch (_err) {
     // Ignore browser speech errors silently so UI stays responsive.
   }
@@ -219,14 +313,21 @@ async function apiJson(url, options) {
   return data;
 }
 
-async function geocodePlace(query) {
+function placeSearchName(query) {
+  const aliases = { kanyakumari: "Kanniyakumari", "cape comorin": "Kanniyakumari" };
+  return aliases[query.trim().toLowerCase()] || query.trim();
+}
+
+async function geocodePlace(query, field) {
+  const picked = field && state.routePickedPlaces[field];
+  if (picked && picked.name === query.trim()) return picked;
   const normalized = query.trim().toLowerCase();
   if (!normalized) throw new Error("Please enter a city or place name.");
   const selected = selectedPlaces.get(normalized);
   if (selected) return selected;
 
   const url = `https://geocoding-api.open-meteo.com/v1/search?${new URLSearchParams({
-    name: query.trim(),
+    name: placeSearchName(query),
     count: "1",
     language: "en",
     format: "json",
@@ -317,14 +418,21 @@ async function enrichRouteCheckpointNames(analysis, routeIndex) {
     );
   });
 
-  // Lazily resolve any generic "Checkpoint N" labels without blocking UI rendering.
+  // Add locality context to every intermediate weather checkpoint.
   let updated = false;
   await Promise.all(
     route.samples.map(async (sample, idx) => {
-      if (!sample.placeName.startsWith("Checkpoint ")) return;
-      const remoteName = await resolveRemotePlaceName(sample.latitude, sample.longitude);
+      if (idx === 0 || idx === total - 1 || sample.localityName) return;
+      const remoteName = await resolveRemotePlaceName(sample.latitude, sample.longitude, true);
       if (remoteName) {
-        sample.placeName = remoteName;
+        sample.localityName = remoteName;
+        const locality = remoteName.split(",").slice(0, 2).join(",");
+        const nearby = locality.startsWith("Near ") ? locality : `Near ${locality}`;
+        const maneuverLabels = { "On ramp": "Highway entry", "Off ramp": "Highway exit",
+          "Turn": "Junction", "Fork": "Road fork", "Merge": "Merge" };
+        const detail = sample.checkpoint_kind === "FORECAST_POINT" ? "Weather checkpoint"
+          : maneuverLabels[sample.checkpoint_name] || sample.checkpoint_name;
+        sample.placeName = detail ? `${nearby} · ${detail}` : nearby;
         updated = true;
       }
     })
@@ -350,6 +458,35 @@ function initMap() {
   state.stopLayer = L.layerGroup().addTo(state.map);
   state.map.on("click", ({ latlng }) => {
     const { lat: latitude, lng: longitude } = latlng.wrap();
+    if (document.body.classList.contains("route-view")) {
+      const field = state.mapPickField || (!document.getElementById("origin-query").value.trim()
+        ? "origin-query" : !document.getElementById("destination-query").value.trim() ? "destination-query" : null);
+      const status = document.getElementById("route-map-status");
+      if (!field) {
+        status.textContent = "Click the Origin or Destination field, then tap the map to fill it.";
+        return;
+      }
+      const label = field === "origin-query" ? "Origin" : "Destination";
+      const name = `Selected ${label.toLowerCase()}`;
+      const input = document.getElementById(field);
+      input.value = name;
+      const picked = { name, latitude, longitude };
+      state.routePickedPlaces[field] = picked;
+      state.routePickMarkers[field]?.remove();
+      state.routePickMarkers[field] = L.marker([latitude, longitude])
+        .addTo(state.map).bindPopup(createElement("span", "", name)).openPopup();
+      state.mapPickField = field;
+      status.textContent = `Finding the place name for your ${label.toLowerCase()}…`;
+      resolveRemotePlaceName(latitude, longitude, true).then(placeName => {
+        if (state.routePickedPlaces[field] !== picked || input.value !== name) return;
+        picked.name = placeName || name;
+        input.value = picked.name;
+        state.routePickMarkers[field]?.setPopupContent(createElement("span", "", `${label}: ${picked.name}`));
+        status.textContent = placeName ? `${label} selected: ${placeName}.`
+          : `${label} selected. A place name is unavailable for this point; its exact position is saved.`;
+      });
+      return;
+    }
     activateTab("weather-panel");
     openWeatherPlace({ latitude, longitude, zoom: state.map.getZoom() });
   });
@@ -362,6 +499,12 @@ function initMap() {
 }
 
 function activateTab(targetId) {
+  state.mapPickField = null;
+  document.querySelectorAll(".route-map-pick").forEach(button => button.setAttribute("aria-pressed", "false"));
+  for (const marker of Object.values(state.routePickMarkers)) {
+    if (targetId === "route-panel") marker.addTo(state.map);
+    else marker.remove();
+  }
   if (state.journeyLayer) {
     if (targetId === "journey-panel") state.journeyLayer.addTo(state.map);
     else state.journeyLayer.remove();
@@ -383,6 +526,7 @@ function activateTab(targetId) {
     panel.classList.toggle("active", match);
     panel.hidden = !match;
   });
+  renderJourneyStreetView();
   if (state.map) {
     requestAnimationFrame(() => state.map.invalidateSize());
   }
@@ -435,8 +579,8 @@ function drawHourlyTrend(values, currentIndex, stride, color, compact = false) {
   }
   if (!compact) {
     const fill = context.createLinearGradient(0, 0, 0, height);
-    fill.addColorStop(0, "#5cc0f755");
-    fill.addColorStop(1, "#5cc0f700");
+    fill.addColorStop(0, `${color}55`);
+    fill.addColorStop(1, `${color}00`);
     context.fillStyle = fill;
     let index = 0;
     while (index < values.length) {
@@ -476,24 +620,83 @@ function drawHourlyTrend(values, currentIndex, stride, color, compact = false) {
 }
 
 const DASHBOARD_METRICS = [
-  { label: "Visibility", field: "visibility", icon: "\u25c9", color: "#5ccafa",
+  { label: "Visibility", field: "visibility", icon: "visibility", color: "#5ccafa",
     format: value => value >= 1000 ? `${(value / 1000).toFixed(1)} km` : `${Math.round(value)} m` },
-  { label: "Temperature", field: "temperature_2m", icon: "\u2668", color: "#f4b45b",
+  { label: "Temperature", field: "temperature_2m", icon: "thermometer", color: "#f4b45b",
     format: value => `${value.toFixed(1)} \u00b0C` },
-  { label: "Humidity", field: "relative_humidity_2m", icon: "\u2662", color: "#7daaff",
+  { label: "Humidity", field: "relative_humidity_2m", icon: "humidity_percentage", color: "#7daaff",
     format: value => `${Math.round(value)}%` },
-  { label: "Wind speed", field: "wind_speed_10m", icon: "\u2197", color: "#8ce1dc",
+  { label: "Wind speed", field: "wind_speed_10m", icon: "air", color: "#8ce1dc",
     format: value => `${value.toFixed(1)} m/s` },
-  { label: "Fog risk", field: "risk_state", icon: "\u25c7", color: "#4ade80" },
-  { label: "Dew point", field: "dew_point_2m", icon: "\u25cc", color: "#bfabf5",
+  { label: "Fog risk", field: "risk_state", icon: "foggy", color: "#4ade80" },
+  { label: "Dew point", field: "dew_point_2m", icon: "dew_point", color: "#bfabf5",
     format: value => `${value.toFixed(1)} \u00b0C` },
 ];
 const FOG_LEVELS = ["LOW", "MODERATE", "HIGH", "VERY_HIGH"];
+
+function metricTrendSummary(metric, values) {
+  if (values.length < 2 || !values.every(Number.isFinite)) return "Trend unavailable — forecast data is incomplete.";
+  const first = values[0];
+  const last = values.at(-1);
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const tolerance = metric.field === "risk_state" ? 0 : Math.max(0.1, Math.abs(first) * 0.02);
+  const range = `Next ${values.length - 1} hours`;
+  if (metric.field === "risk_state") {
+    if (low === high) return `${range}: stays ${riskInfo(FOG_LEVELS[first]).label.toLowerCase()}.`;
+    return `${range}: ${riskInfo(FOG_LEVELS[low]).label} to ${riskInfo(FOG_LEVELS[high]).label}.`;
+  }
+  if (high - low <= tolerance) return `${range}: steady near ${metric.format(first)}.`;
+  const peak = values.indexOf(high);
+  const trough = values.indexOf(low);
+  let description;
+  if (peak > 0 && peak < values.length - 1 && high - Math.max(first, last) > tolerance) {
+    description = `peaks at ${metric.format(high)}, then eases`;
+  } else if (trough > 0 && trough < values.length - 1 && Math.min(first, last) - low > tolerance) {
+    description = `dips to ${metric.format(low)}, then rises`;
+  } else if (last - first > tolerance) {
+    description = `rises from ${metric.format(first)} to ${metric.format(last)}`;
+  } else if (first - last > tolerance) {
+    description = `falls from ${metric.format(first)} to ${metric.format(last)}`;
+  } else {
+    description = `varies between ${metric.format(low)} and ${metric.format(high)}`;
+  }
+  return `${range}: ${description}.`;
+}
 
 function metricReading(metric, weather) {
   const value = weather[metric.field];
   if (metric.field === "risk_state") return riskInfo(value).label.replace(" Risk", "");
   return Number.isFinite(value) ? metric.format(value) : "Unavailable";
+}
+
+function updateWeatherChecklist(weather, place) {
+  const list = document.querySelector(".fog-checklist");
+  const rows = [];
+  const risk = weather.risk_state;
+  if (["HIGH", "VERY_HIGH"].includes(risk)) {
+    rows.push(["Consider delaying travel", `Forecast visibility is ${formatVisibility(weather.visibility)}. Review local road warnings before setting off.`]);
+    rows.push(["Use low-beam headlights", "Leave extra following distance and avoid overtaking in fog."]);
+    rows.push(["Choose a place away from traffic", "If visibility becomes extremely poor, look for a parking area or rest stop to wait."]);
+  } else if (risk === "MODERATE") {
+    rows.push(["Allow more reaction time", `Forecast visibility is ${formatVisibility(weather.visibility)}. Leave extra following distance.`]);
+    rows.push(["Use low beams in mist", "Keep your windscreen clear and watch for changing visibility."]);
+  } else if (risk === "LOW") {
+    rows.push(["Low fog risk at this hour", `Forecast visibility is ${formatVisibility(weather.visibility)}. Check conditions along the rest of your route.`]);
+  } else {
+    rows.push(["Visibility is unavailable", "Check local observations and road warnings before travel."]);
+  }
+  const code = weather.weather_code;
+  if ([51,53,55,56,57,61,63,65,66,67,80,81,82,95,96,99].includes(code)) {
+    rows.push(["Prepare for wet roads", "Rain or drizzle is forecast. Allow extra braking distance."]);
+  }
+  rows.push(["Check again before departure", "Conditions can change between forecasts."]);
+  list.replaceChildren(...rows.map(([title, description]) => {
+    const row = document.createElement("li");
+    row.append(createElement("strong", "", title), createElement("span", "", description));
+    return row;
+  }));
+  document.getElementById("checklist-location").textContent = `${place.name} · ${new Date(weather.timestamp_iso).toLocaleString()} · forecast`;
 }
 
 function addWindArrow(element, hour) {
@@ -527,6 +730,11 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
     new Date(hour.timestamp_iso).toDateString() === now.toDateString());
   const current = weatherPayload.weather || {};
   const currentTime = current.timestamp_iso;
+  const observed = weatherPayload.airport_observation;
+  const useObservedVisibility = observed?.status === "AVAILABLE" && observed.distance_km <= 50 &&
+    Number.isFinite(observed.visibility_m) &&
+    Date.now() - Date.parse(observed.timestamp_iso) >= -300000 &&
+    Date.now() - Date.parse(observed.timestamp_iso) <= 5400000;
   const periods = { upcoming: forecast.slice(0, 12), today, full: forecast };
   let period = previousPeriod || "today";
   let hours = periods[period];
@@ -598,24 +806,26 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
   tiles.setAttribute("aria-label", "Conditions at the selected hour");
   const tileValues = DASHBOARD_METRICS.map(metric => {
     const tile = createElement("div", "card dashboard-metric");
-    const icon = createElement("span", "dashboard-metric-icon", metric.icon);
+    const icon = createElement("span", "dashboard-metric-icon material-symbols-outlined", metric.icon);
     icon.style.color = metric.color;
     icon.setAttribute("aria-hidden", "true");
     const details = createElement("div");
     const value = createElement("strong");
     details.append(createElement("span", "metric-label", metric.label), value);
+    details.querySelector(".metric-label").style.color = metric.color;
     tile.append(icon, details);
     const values = forecast.slice(0, 8).map(hour => metric.field === "risk_state"
       ? (FOG_LEVELS.includes(hour.risk_state) ? FOG_LEVELS.indexOf(hour.risk_state) : null) : hour[metric.field]);
-    if (values.some(Number.isFinite)) tile.appendChild(drawHourlyTrend(values, -1, 24, "#5cc0f7", true));
+    if (values.some(Number.isFinite)) tile.appendChild(drawHourlyTrend(values, -1, 24, metric.color, true));
+    const trend = createElement("p", "metric-trend-summary", metricTrendSummary(metric, values));
+    tile.appendChild(trend);
     tiles.appendChild(tile);
     return value;
   });
 
   const advisory = createElement("section", "card travel-advisory");
   const advisoryTitle = createElement("h3", "", "Travel advisory");
-  const advisoryText = createElement("p");
-  advisory.append(advisoryTitle, advisoryText);
+  advisory.appendChild(advisoryTitle);
   if (forecastPayload.potential_improvement_iso) {
     advisory.appendChild(createElement("p", "hint",
       `Visibility may improve around ${formatLocalTime(forecastPayload.potential_improvement_iso)}.`));
@@ -667,6 +877,13 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
   function selectHour(index) {
     selected = index;
     selectedWeather = hours[index] || current;
+    if (selectedWeather.timestamp_iso === currentTime) selectedWeather = current;
+    const showingObservation = useObservedVisibility && selectedWeather.timestamp_iso === currentTime;
+    if (showingObservation) {
+      const visibility = observed.visibility_m;
+      selectedWeather = { ...selectedWeather, visibility,
+        risk_state: visibility > 1000 ? "LOW" : visibility >= 500 ? "MODERATE" : visibility >= 200 ? "HIGH" : "VERY_HIGH" };
+    }
     const risk = selectedWeather.risk_state;
     const meta = riskInfo(risk);
     const fog = FOG_LEVELS.indexOf(risk);
@@ -682,12 +899,24 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
       ? `${Math.min(100, selectedWeather.visibility / 50)}%` : "0%");
     riskBadge.textContent = meta.label;
     riskBadge.style.backgroundColor = meta.color;
-    timeLabel.textContent = isNow ? `Now \u00b7 ${time}` : time;
+    timeLabel.textContent = showingObservation
+      ? `Observed · ${formatLocalTime(observed.timestamp_iso)}`
+      : isNow ? `Now \u00b7 ${time}` : time;
     headline.textContent = ["Good visibility", "Reduced visibility", "Poor visibility", "Very poor visibility"][fog] || "Visibility unavailable";
     verdictAdvice.textContent = SAFETY_TIPS[risk] || SAFETY_TIPS.INSUFFICIENT_DATA;
-    model.textContent = `${place.name} ? ${time} ? Open-Meteo model estimate`;
-    fogLayer.style.opacity = String([0.06, 0.28, 0.54, 0.78][fog] ?? 0.18);
-    fogLabel.textContent = fog < 0 ? "Fog layer unavailable" : ["Little fog", "Light haze", "Reduced visibility", "Dense fog"][fog];
+    model.textContent = showingObservation
+      ? `Visibility observed at ${observed.station_id}, ${observed.distance_km} km away · Other weather readings use Open-Meteo.`
+      : selectedWeather.visibility_source === "open-meteo"
+        ? `${place.name} · ${time} · Open-Meteo forecast visibility and weather`
+        : `${place.name} · ${time} · Weather from Open-Meteo. Visibility requires a recent nearby airport observation.`;
+    fogLayer.style.opacity = String([0, 0.28, 0.54, 0.78][fog] ?? 0);
+    fogLabel.textContent = fog < 0 ? "Fog layer unavailable" : ["No fog indicated", "Light haze", "Reduced visibility", "Dense fog"][fog];
+    if (showingObservation && observed.weather_codes.includes("FG")) {
+      fogLabel.textContent = observed.weather_codes.includes("MIFG") ? "Shallow fog observed" : "Fog observed";
+    } else if (showingObservation) {
+      fogLayer.style.opacity = "0";
+      fogLabel.textContent = "No fog reported at airport";
+    }
     fogLabel.style.borderColor = meta.color;
     marker.setStyle({ fillColor: meta.color });
     const mapVisibility = document.getElementById("map-visibility");
@@ -697,7 +926,7 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
     mapVisibility.style.setProperty("--risk-color", meta.color);
     popup.textContent = `${place.name} | ${meta.label} | ${time}`;
     advisory.style.borderLeftColor = meta.color;
-    advisoryText.textContent = SAFETY_TIPS[risk] || SAFETY_TIPS.INSUFFICIENT_DATA;
+    updateWeatherChecklist(selectedWeather, place);
     DASHBOARD_METRICS.forEach((metric, metricIndex) => {
       const value = tileValues[metricIndex];
       value.textContent = metricReading(metric, selectedWeather);
@@ -714,7 +943,7 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
       if (graph) {
         const values = hours.map(hour => metric.field === "risk_state"
           ? (FOG_LEVELS.includes(hour.risk_state) ? FOG_LEVELS.indexOf(hour.risk_state) : null) : hour[metric.field]);
-        graph.replaceChildren(drawHourlyTrend(values, index, stride, "#5cc0f7"));
+        graph.replaceChildren(drawHourlyTrend(values, index, stride, metric.color));
       }
     });
     if (column) column.style.left = `calc(var(--track-label-width) + ${index * stride}px)`;
@@ -841,7 +1070,8 @@ function renderLocationWeatherAndForecast(place, weatherPayload, forecastPayload
       ? "Airport observations are temporarily unavailable."
       : "No usable airport visibility report within 50 km from the last 90 minutes."));
   }
-  container.replaceChildren(verdict, airport, tiles, advisory, forecastCard);
+  const forecastOutput = advisory.childElementCount > 1 ? [advisory, forecastCard] : [forecastCard];
+  container.replaceChildren(verdict, airport, tiles, ...forecastOutput);
   renderTracks();
 }
 
@@ -998,6 +1228,134 @@ function departurePanel(advice) {
   return panel;
 }
 
+function streetViewLink(latitude, longitude) {
+  return `https://www.google.com/maps/@?${new URLSearchParams({
+    api: "1", map_action: "pano", viewpoint: `${latitude},${longitude}`,
+  })}`;
+}
+
+function checkpointStreetView(sample) {
+  const section = createElement("div", "checkpoint-street-view");
+  const link = createElement("a", "btn-chip", "360° Street View ↗");
+  link.href = streetViewLink(sample.latitude, sample.longitude);
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  section.append(link, createElement("p", "hint", "Previously captured imagery."));
+  return section;
+}
+
+function drivingInstruction(step) {
+  const maneuver = step.maneuver || {};
+  const modifier = (maneuver.modifier || "").replaceAll("_", " ");
+  const road = step.road ? ` onto ${step.road}` : "";
+  switch (maneuver.type) {
+    case "depart": return step.road ? `Start on ${step.road}` : "Start your journey";
+    case "arrive": return modifier ? `Arrive at your destination on the ${modifier}` : "Arrive at your destination";
+    case "roundabout":
+    case "rotary": return `Enter the roundabout${maneuver.exit ? ` and take exit ${maneuver.exit}` : ""}${road}`;
+    case "exit roundabout":
+    case "exit rotary": return `Exit the roundabout${road}`;
+    case "merge": return `Merge${modifier ? ` ${modifier}` : ""}${road}`;
+    case "on ramp": return `Take the ramp${modifier ? ` on the ${modifier}` : ""}${road}`;
+    case "off ramp": return `Take the exit${step.exit ? ` ${step.exit}` : ""}${modifier ? ` on the ${modifier}` : ""}${road}`;
+    case "fork": return `Keep ${modifier || "ahead"} at the fork${road}`;
+    default:
+      if (modifier === "uturn") return `Make a U-turn${road}`;
+      if (modifier && modifier !== "straight") return `Turn ${modifier}${road}`;
+      return step.road ? `Continue on ${step.road}` : "Continue ahead";
+  }
+}
+
+function routeDirections(route) {
+  const panel = createElement("details", "card route-directions");
+  panel.appendChild(createElement("summary", "card-title", "Turn-by-turn directions"));
+  if (!route.directions?.length) {
+    panel.appendChild(createElement("p", "hint", "Compare this route again to load driving directions."));
+    return panel;
+  }
+  const list = createElement("ol", "driving-steps");
+  const layout = createElement("div", "directions-layout");
+  const preview = createElement("div", "directions-preview");
+  const caption = createElement("p", "hint", "Choose a turn to view it here.");
+  const mapElement = createElement("div", "directions-map");
+  mapElement.setAttribute("aria-label", "Selected turn map");
+  preview.append(caption, mapElement);
+  let turnMap;
+  let turnMarker;
+  const showTurn = (step, row) => {
+    const location = step.maneuver?.location;
+    if (!location || location.length !== 2) return;
+    if (!turnMap) {
+      turnMap = L.map(mapElement, { scrollWheelZoom: true });
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19, attribution: "&copy; OpenStreetMap contributors",
+      }).addTo(turnMap);
+      const coordinates = (route.geometry?.coordinates || []).map(([lon, lat]) => [lat, lon]);
+      if (coordinates.length) L.polyline(coordinates, { color: "#0b7cd0", weight: 5 }).addTo(turnMap);
+      const track = routeTrack(route);
+      turnMap.on("click", ({ latlng }) => {
+        const match = nearestTrackPoint(track, latlng.lat, latlng.lng);
+        const total = track.at(-1)?.distance || 0;
+        if (!total || !Number.isFinite(match.distance)) return;
+        const distance = match.distance / total * route.distance_km * 1000;
+        let travelled = 0;
+        let index = 0;
+        for (; index < route.directions.length - 1; index++) {
+          travelled += route.directions[index].distance_m;
+          if (distance <= travelled) break;
+        }
+        const row = list.children[index];
+        showTurn(route.directions[index], row);
+        list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - 12;
+      });
+    }
+    turnMap.invalidateSize();
+    turnMap.setView([location[1], location[0]], 17);
+    turnMarker?.remove();
+    turnMarker = L.circleMarker([location[1], location[0]], { radius: 8, color: "#0b7cd0", fillOpacity: 1 }).addTo(turnMap);
+    caption.textContent = drivingInstruction(step);
+    list.querySelectorAll("li").forEach(item => item.classList.toggle("active-turn", item === row));
+    list.querySelectorAll("button").forEach(button => button.setAttribute("aria-pressed", String(button.closest("li") === row)));
+  };
+  panel.addEventListener("toggle", () => {
+    if (!panel.open) return;
+    requestAnimationFrame(() => {
+      if (turnMap) turnMap.invalidateSize();
+      else {
+        const first = route.directions.findIndex(step => step.maneuver?.location?.length === 2);
+        if (first >= 0) showTurn(route.directions[first], list.children[first]);
+      }
+    });
+  });
+  for (const step of route.directions) {
+    const row = createElement("li");
+    const modifier = step.maneuver?.modifier || "";
+    const arrow = modifier === "uturn" ? "↶" : modifier.includes("left") ? "↰"
+      : modifier.includes("right") ? "↱" : ["roundabout", "rotary"].includes(step.maneuver?.type) ? "↻"
+      : step.maneuver?.type === "arrive" ? "●" : "↑";
+    const icon = createElement("span", "turn-icon", arrow);
+    icon.setAttribute("aria-hidden", "true");
+    row.appendChild(icon);
+    row.appendChild(createElement("strong", "", drivingInstruction(step)));
+    const distance = step.distance_m >= 1000 ? `${(step.distance_m / 1000).toFixed(1)} km` : `${Math.round(step.distance_m)} m`;
+    if (step.maneuver?.type !== "arrive") {
+      row.appendChild(createElement("p", "hint", `${distance} · ${step.duration_seconds < 60 ? "under 1 min" : formatDuration(step.duration_seconds / 60)}`));
+    }
+    const location = step.maneuver?.location;
+    if (location?.length === 2) {
+      const show = createElement("button", "btn-chip", "View turn");
+      show.type = "button";
+      show.setAttribute("aria-pressed", "false");
+      show.addEventListener("click", () => showTurn(step, row));
+      row.appendChild(show);
+    }
+    list.appendChild(row);
+  }
+  layout.append(list, preview);
+  panel.appendChild(layout);
+  return panel;
+}
+
 function nearestTrackPoint(track, lat, lon) {
   const longitudeScale = Math.cos(lat * Math.PI / 180);
   let nearest = { offset: Infinity };
@@ -1147,9 +1505,19 @@ function drawRouteComparisonOnMap(analysis, selectedIndex) {
   const chosen = routes[selectedIndex];
   if (chosen) {
     drawFogSegments(state.routeLayer, chosen, chosen.samples || []);
-    document.getElementById("route-map-key").hidden = false;
     state.sampleMarkers = drawSampleMarkers(state.sampleLayer, chosen.samples);
   }
+
+  routes.forEach((route, index) => {
+    if (index === selectedIndex) return;
+    const coordinates = (route.geometry?.coordinates || []).map(([lon, lat]) => [lat, lon]);
+    if (coordinates.length < 2) return;
+    L.polyline(coordinates, {
+      color: "#ffffff", weight: 22, opacity: 0, bubblingMouseEvents: false,
+    }).addTo(state.routeLayer)
+      .bindTooltip(`Select Route ${index + 1} · ${route.distance_km.toFixed(1)} km · ${formatDuration(route.duration_mins)}`)
+      .on("click", () => selectAnalyzedRoute(index));
+  });
 
   if (selectedBounds && selectedBounds.isValid()) {
     state.map.fitBounds(selectedBounds, { padding: [36, 36] });
@@ -1169,10 +1537,6 @@ function renderRouteComparisonCards(analysis, selectedIndex) {
   renderRouteSummary(analysis?.routes?.[selectedIndex]?.samples || []);
   const container = document.getElementById("routes-result");
   const nodes = [];
-
-  if (analysis.advisory) {
-    nodes.push(createElement("div", "notice", analysis.advisory));
-  }
 
   (analysis.routes || []).forEach((route, index) => {
     const isSelected = index === selectedIndex;
@@ -1214,10 +1578,35 @@ function renderRouteComparisonCards(analysis, selectedIndex) {
     });
     card.appendChild(metrics);
 
-    if (isSelected) {
+    const viewSwitch = createElement("div", "route-view-switch");
+    viewSwitch.setAttribute("role", "group");
+    viewSwitch.setAttribute("aria-label", `Route ${index + 1} view`);
+    const view = route.displayView || "checkpoints";
+    for (const [value, label] of [["checkpoints", "Route checkpoints"], ["directions", "Directions"]]) {
+      const button = createElement("button", "", label);
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(view === value));
+      button.addEventListener("click", () => {
+        route.displayView = value;
+        selectAnalyzedRoute(index);
+      });
+      viewSwitch.appendChild(button);
+    }
+    card.appendChild(viewSwitch);
+    if (isSelected && view === "directions") {
+      const directions = routeDirections(route);
+      directions.open = true;
+      directions.classList.add("embedded-directions");
+      card.appendChild(directions);
+    }
+    if (isSelected && view === "checkpoints") {
+      const checkpointView = createElement("div", "route-checkpoint-view route-tab-content");
+      checkpointView.tabIndex = 0;
+      checkpointView.setAttribute("role", "region");
+      checkpointView.setAttribute("aria-label", "Route checkpoints");
       const sectionHeading = createElement("p", "card-subtitle", "Route checkpoints · select a stop for its arrival forecast");
       sectionHeading.style.marginTop = "0.7rem";
-      card.appendChild(sectionHeading);
+      checkpointView.appendChild(sectionHeading);
 
       const sectionsList = createElement("ol", "route-timeline");
       (route.samples || []).forEach((sample, idx) => {
@@ -1256,6 +1645,7 @@ function renderRouteComparisonCards(analysis, selectedIndex) {
 
         details.appendChild(row);
         details.appendChild(createCheckpointWeather(sampleWeather));
+        details.appendChild(checkpointStreetView(sample));
         details.addEventListener("toggle", () => {
           if (!details.open) return;
           const marker = state.sampleMarkers[idx];
@@ -1265,8 +1655,9 @@ function renderRouteComparisonCards(analysis, selectedIndex) {
         stop.appendChild(details);
         sectionsList.appendChild(stop);
       });
-      card.appendChild(sectionsList);
-      card.appendChild(createSafetyBox(route.known_worst_risk || route.risk_state, analysis.vehicle));
+      checkpointView.appendChild(sectionsList);
+      checkpointView.appendChild(createSafetyBox(route.known_worst_risk || route.risk_state, analysis.vehicle));
+      card.appendChild(checkpointView);
     }
 
     const actions = createElement("div", "route-actions");
@@ -1274,7 +1665,8 @@ function renderRouteComparisonCards(analysis, selectedIndex) {
     inspectBtn.type = "button";
     inspectBtn.disabled = !route.samples?.length;
     inspectBtn.addEventListener("click", () => {
-      if (state.selectedRouteIndex !== index) selectAnalyzedRoute(index);
+      route.displayView = "checkpoints";
+      selectAnalyzedRoute(index);
       const firstStop = container.querySelector(".route-card.selected .route-stop summary");
       firstStop?.focus({ preventScroll: true });
       firstStop?.scrollIntoView({ block: "center" });
@@ -1322,10 +1714,12 @@ function saveAlertHistory() {
 }
 
 function getAlertPriority(alert) {
+  if (alert.priority) return alert.priority;
   const kind = (alert.kind || "").toUpperCase();
   const msg = (alert.message || "").toLowerCase();
   if (kind === "DEPARTURE_TIME" || kind === "FOG_WATCH" || kind === "ADVISORY") return "info";
-  if (msg.includes("very high") || msg.includes("severe") || msg.includes("< 200") || msg.includes("critical")) return "critical";
+  if (msg.includes("very high") || msg.includes("severe") || msg.includes("< 200") || msg.includes("critical") ||
+      (kind === "DEMO_DRIVE" && msg.includes("urgent warning"))) return "critical";
   return "warning";
 }
 
@@ -1343,17 +1737,20 @@ function renderPlannedRouteAlerts() {
     preview.replaceChildren();
     return;
   }
-  const riskySamples = (route.samples || []).filter(
-    (s) => ["HIGH", "VERY_HIGH", "MODERATE"].includes(s.risk_state)
-  );
+  const samples = route.samples || [];
+  const riskySamples = samples.filter(sample => ["HIGH", "VERY_HIGH", "MODERATE"].includes(sample.weather?.risk_state));
   if (!riskySamples.length) {
+    const complete = samples.length && samples.every(sample => sample.weather?.risk_state === "LOW");
     preview.replaceChildren(
-      createElement("div", "card alert-card alert-info", "Planned route preview: No significant fog risk detected on the selected route.")
+      createElement("div", "card alert-card alert-info", complete
+        ? "Planned route preview: Low fog risk at all checkpoints."
+        : "Planned route preview: Forecast coverage is incomplete. Checkpoint fog risk is unavailable in some areas.")
     );
     return;
   }
   const cards = riskySamples.slice(0, 5).map((sample) => {
-    const priority = sample.risk_state === "VERY_HIGH" ? "critical" : "warning";
+    const { risk_state: risk, visibility } = sample.weather;
+    const priority = risk === "VERY_HIGH" ? "critical" : "warning";
     const card = createElement("div", `card alert-card${priority === "critical" ? " alert-critical" : ""}`);
     const meta = createElement("div", "alert-meta");
     const left = createElement("span", "");
@@ -1362,8 +1759,9 @@ function renderPlannedRouteAlerts() {
     meta.appendChild(left);
     meta.appendChild(createElement("span", "", `${sample.distance_km ?? "?"} km`));
     card.appendChild(meta);
-    const vis = sample.visibility_m != null ? `${Math.round(sample.visibility_m)} m visibility` : "Low visibility";
-    card.appendChild(createElement("div", "", `${sample.location_name || "Checkpoint"}: ${vis} (${sample.risk_state.replace(/_/g, " ")})`));
+    const vis = Number.isFinite(visibility) ? `${Math.round(visibility)} m visibility` : "Low visibility";
+    const name = sample.placeName || sample.checkpoint_name || "Checkpoint";
+    card.appendChild(createElement("div", "", `${name} · ${vis} (${riskInfo(risk).label})`));
     return card;
   });
   preview.replaceChildren(...cards);
@@ -1381,15 +1779,17 @@ function recordAlerts(alerts) {
     state.alertHistory.unshift({
       kind,
       message,
+      priority: item.priority,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
     });
-    newMessages.push({ kind, message });
+    newMessages.push({ kind, message, voiceKey: item.voiceKey || kind, distance: item.distance_km, minutes: item.eta_minutes });
   });
   saveAlertHistory();
   renderAlertsFeed();
   if (newMessages.length) {
-    speakAlert(newMessages[0].message);
-    showBrowserNotification(`FogSafe | ${newMessages[0].kind.replace(/_/g, " ")}`, newMessages[0].message);
+    const first = newMessages[0];
+    speakAlert(first.message, first.voiceKey, first);
+    showBrowserNotification(`FogSafe | ${first.kind.replace(/_/g, " ")}`, first.message);
   }
 }
 
@@ -1398,7 +1798,7 @@ function renderAlertsFeed() {
   const feed = document.getElementById("alerts-feed");
   if (!state.alertHistory.length) {
     feed.replaceChildren(
-      createElement("div", "card empty-state", "No alerts yet. Use GPS during a journey to check conditions ahead.")
+      createElement("div", "card empty-state", "No alerts yet.")
     );
     return;
   }
@@ -1445,7 +1845,49 @@ function updateVehicleMarker(lat, lon) {
   } else {
     state.vehicleMarker.setLatLng([lat, lon]);
   }
-  state.vehicleMarker.bindPopup(`<strong>Active Vehicle</strong><br>Progress: ${(state.activeJourney?.progressKm || 0).toFixed(1)} km`);
+  state.vehicleMarker.bindPopup(`<strong>${state.demoDrive ? "Demo vehicle · simulated GPS" : "Active Vehicle"}</strong><br>Progress: ${(state.activeJourney?.progressKm || 0).toFixed(1)} km`);
+  renderJourneyStreetView();
+}
+
+const journeyStreetView = { key: null, requestedConfig: false, displayed: null };
+
+function renderJourneyStreetView() {
+  const card = document.getElementById("journey-street-view");
+  const frame = document.getElementById("journey-street-view-frame");
+  const status = document.getElementById("journey-street-view-status");
+  const position = state.vehicleMarker?.getLatLng();
+  const onJourney = document.body.classList.contains("journey-view") && Boolean(state.activeJourney);
+  if (onJourney && !journeyStreetView.requestedConfig) {
+    journeyStreetView.requestedConfig = true;
+    apiJson("/config/maps").then(config => {
+      journeyStreetView.key = config.embed_key || "";
+    }).catch(() => {
+      journeyStreetView.key = "";
+    }).finally(renderJourneyStreetView);
+  }
+  const showCard = onJourney && Boolean(journeyStreetView.key);
+  const showFrame = Boolean(showCard && position && journeyStreetView.key);
+  card.hidden = !showCard;
+  frame.hidden = !showFrame;
+  status.hidden = showFrame;
+  if (!showFrame && frame.hasAttribute("src")) {
+    frame.removeAttribute("src");
+    journeyStreetView.displayed = null;
+  }
+  if (!showCard) return;
+
+  if (!showFrame) status.textContent = "Waiting for a journey position.";
+  if (!showFrame) return;
+
+  const previous = journeyStreetView.displayed;
+  const now = Date.now();
+  const isDemo = Boolean(state.demoDrive);
+  const location = `${position.lat.toFixed(5)},${position.lng.toFixed(5)}`;
+  // The demo moves several times per second. Hold each panorama long enough to load.
+  if (previous?.isDemo === isDemo && (previous.location === location || (isDemo && now - previous.time < 6000))) return;
+  const params = new URLSearchParams({ key: journeyStreetView.key, location });
+  frame.src = `https://www.google.com/maps/embed/v1/streetview?${params}`;
+  journeyStreetView.displayed = { location, time: now, isDemo };
 }
 
 function worstRiskRank(samples) {
@@ -1467,9 +1909,179 @@ function stopLiveGpsTracking() {
     navigator.geolocation.clearWatch(state.gpsWatchId);
   }
   state.gpsWatchId = null;
+  releaseWakeLock();
+}
+
+async function requestWakeLock() {
+  if (!("wakeLock" in navigator) || state.wakeLock) return;
+  try {
+    state.wakeLock = await navigator.wakeLock.request("screen");
+    state.wakeLock.addEventListener("release", () => {
+      state.wakeLock = null;
+    });
+  } catch {
+    // Wake Lock can be rejected on low battery or unsupported browsers.
+  }
+}
+
+function releaseWakeLock() {
+  if (!state.wakeLock) return;
+  state.wakeLock.release().catch(() => {});
+  state.wakeLock = null;
+}
+
+function formatFogEta(journey, samples) {
+  const progressKm = journey.progressKm || 0;
+  const nextFog = (samples || []).find(
+    (s) => s.distance_km > progressKm && ["MODERATE", "HIGH", "VERY_HIGH"].includes(s.weather?.risk_state)
+  );
+  if (!nextFog) return null;
+  const distKm = Math.max(0.1, nextFog.distance_km - progressKm);
+  const speedKmh = journey.speedKmh;
+  if (typeof journey.etaMinutes === "number" && journey.etaMinutes >= 1 && speedKmh && speedKmh >= 5) {
+    return `Next fog zone in ${distKm.toFixed(1)} km (~${journey.etaMinutes} min at ${Math.round(speedKmh)} km/h)`;
+  }
+  if (speedKmh && speedKmh >= 5) {
+    const mins = Math.max(1, Math.round((distKm / speedKmh) * 60));
+    return `Next fog zone in ${distKm.toFixed(1)} km (~${mins} min at ${Math.round(speedKmh)} km/h)`;
+  }
+  return `Next fog zone in ${distKm.toFixed(1)} km`;
+}
+
+const DEMO_DURATION_MS = 90000;
+const DEMO_WARNING_LEAD_MS = 7000;
+const DEMO_STAGES = [
+  { start: 0, visibility: 3000, label: "Clear section", speed: 65, risk: "LOW",
+    notice: { voiceKey: "DEMO_START", priority: "info", message: "Demo drive started. Simulated GPS is moving along your selected road." } },
+  { start: 22500, visibility: 700, label: "Mist section", speed: 42, risk: "MODERATE",
+    warning: { voiceKey: "DEMO_MIST", priority: "warning", message: "Demo warning: mist ahead. Sample visibility is 700 metres. Increase following distance." } },
+  { start: 40500, visibility: 120, label: "Dense fog section", speed: 25, risk: "VERY_HIGH",
+    warning: { voiceKey: "DEMO_DENSE_FOG", priority: "critical", message: "Demo urgent warning: dense fog ahead. Sample visibility is 120 metres. Consider waiting in a place away from traffic." } },
+  { start: 63000, visibility: 4000, label: "Clear section", speed: 70, risk: "LOW",
+    notice: { voiceKey: "DEMO_CLEAR", priority: "info", message: "Demo update: you have passed the simulated fog zone. Sample visibility has improved to 4 kilometres." } },
+];
+
+function stopDemoDrive() {
+  const demo = state.demoDrive;
+  if (!demo) return;
+  clearInterval(demo.timer);
+  Object.assign(demo.journey, demo.original);
+  state.demoDrive = null;
+  state.journeyLayer.clearLayers();
+  state.vehicleMarker = null;
+  const { route, aheadSamples } = demo.journey;
+  const samples = aheadSamples || route.samples;
+  if (demo.livePosition) {
+    drawFogSegments(state.journeyLayer, route, samples);
+    drawSampleMarkers(state.journeyLayer, samples, "Ahead");
+    updateVehicleMarker(demo.livePosition.lat, demo.livePosition.lng);
+  }
+  renderRouteSummary(samples, true);
+  renderFogWatch();
+}
+
+function startDemoDrive() {
+  if (!state.activeJourney) return;
+  stopDemoDrive();
+  stopLiveGpsTracking();
+  const journey = state.activeJourney;
+  const track = routeTrack(journey.route);
+  const total = track.at(-1)?.distance || 0;
+  if (!total) {
+    renderActiveJourneyPanel("Choose a route with road geometry to run a demo.");
+    return;
+  }
+  const demo = {
+    journey, elapsed: 0, stage: null, warning: null, paused: false, lastTick: performance.now(),
+    livePosition: state.vehicleMarker?.getLatLng(),
+    original: { route: journey.route, progressKm: journey.progressKm,
+      hasGpsPosition: journey.hasGpsPosition, aheadSamples: journey.aheadSamples,
+      speedKmh: journey.speedKmh, etaMinutes: journey.etaMinutes },
+  };
+  state.demoDrive = demo;
+  journey.etaMinutes = null;
+  const stageAt = elapsed => DEMO_STAGES.findLast(stage => stage.start <= elapsed);
+  const samples = journey.route.samples.map(sample => {
+    const fraction = sample.distance_km / (journey.route.samples.at(-1)?.distance_km || 1);
+    const { visibility, risk } = stageAt(fraction * DEMO_DURATION_MS);
+    return { ...sample, weather: { visibility,
+      risk_state: risk,
+      source: "DEMO", data_kind: "SIMULATED", timestamp_iso: new Date().toISOString() } };
+  });
+  journey.route = { ...journey.route, samples };
+  state.journeyLayer.clearLayers();
+  state.vehicleMarker = null;
+  DEMO_STAGES.forEach((stage, index) => {
+    const end = DEMO_STAGES[index + 1]?.start ?? DEMO_DURATION_MS;
+    const path = trackSection(track, total * stage.start / DEMO_DURATION_MS, total * end / DEMO_DURATION_MS);
+    L.polyline(path, { color: riskInfo(stage.risk).color, weight: 6, bubblingMouseEvents: false })
+      .addTo(state.journeyLayer).bindPopup(`Demo ${stage.label.toLowerCase()} · ${formatVisibility(stage.visibility)}`);
+  });
+  drawSampleMarkers(state.journeyLayer, samples, "Demo checkpoint");
+  const symbols = { car: "directions_car", bike: "two_wheeler", truck: "local_shipping" };
+  state.vehicleMarker = L.marker([track[0].lat, track[0].lon], {
+    icon: L.divIcon({ className: "demo-vehicle-marker",
+      html: `<span class="material-symbols-outlined">${symbols[journey.vehicle] || symbols.car}</span>`,
+      iconSize: [34, 34], iconAnchor: [17, 17] }),
+  }).addTo(state.journeyLayer);
+  state.map.fitBounds(track.map(point => [point.lat, point.lon]), { padding: [30, 30] });
+  const tick = () => {
+    if (state.demoDrive !== demo) return;
+    const now = performance.now();
+    const delta = Math.min(1000, now - demo.lastTick);
+    demo.lastTick = now;
+    if (demo.paused) return;
+    demo.elapsed = Math.min(DEMO_DURATION_MS, demo.elapsed + delta);
+    const fraction = demo.elapsed / DEMO_DURATION_MS;
+    const distance = total * fraction;
+    let index = track.findIndex(point => point.distance >= distance);
+    index = Math.max(1, index);
+    const a = track[index - 1], b = track[index];
+    const part = (distance - a.distance) / (b.distance - a.distance || 1);
+    const lat = a.lat + (b.lat - a.lat) * part;
+    const lon = a.lon + (b.lon - a.lon) * part;
+    journey.progressKm = journey.route.distance_km * fraction;
+    journey.hasGpsPosition = true;
+    journey.aheadSamples = samples.filter(sample => sample.distance_km >= samples.at(-1).distance_km * fraction);
+    const stage = stageAt(demo.elapsed);
+    const upcoming = DEMO_STAGES.find(item => item.start > demo.elapsed);
+    const secondsToNext = upcoming ? Math.ceil((upcoming.start - demo.elapsed) / 1000) : null;
+    const warning = upcoming?.warning && upcoming.start - demo.elapsed <= DEMO_WARNING_LEAD_MS ? upcoming.warning : null;
+    const announcement = warning && warning !== demo.warning ? warning
+      : stage !== demo.stage ? stage.notice : null;
+    journey.speedKmh = stage.speed;
+    if (stage !== demo.stage || warning !== demo.warning) {
+      demo.stage = stage;
+      demo.warning = warning;
+      renderActiveJourneyPanel();
+    }
+    if (announcement) {
+      recordAlerts([{ alert_id: `demo-DEMO_DRIVE-${Date.now()}`, status: "PUBLISHED", ...announcement }]);
+    }
+    updateVehicleMarker(lat, lon);
+    if (!state.map.getBounds().contains([lat, lon])) state.map.panTo([lat, lon]);
+    const progress = document.querySelector("#journey-status .card-subtitle");
+    if (progress) progress.textContent = `Demo · ${journey.progressKm.toFixed(1)} of ${journey.route.distance_km.toFixed(1)} km · ${Math.round(fraction * 100)}%`;
+    const fill = document.querySelector("#journey-status .progress-fill");
+    if (fill) fill.style.width = `${fraction * 100}%`;
+    const conditions = document.getElementById("demo-conditions");
+    if (conditions) {
+      const timing = warning ? ` · ${upcoming.label} in ${secondsToNext} s` : "";
+      conditions.textContent = `Sample visibility here: ${stage.visibility} m · ${stage.label} · ${stage.speed} km/h${timing}`;
+    }
+    renderRouteSummary(journey.aheadSamples, true);
+    if (fraction >= 1) {
+      clearInterval(demo.timer);
+      demo.paused = true;
+      renderActiveJourneyPanel("Demo complete.");
+    }
+  };
+  demo.timer = setInterval(tick, 250);
+  tick();
 }
 
 function toggleLiveGpsTracking() {
+  if (state.demoDrive) stopDemoDrive();
   if (state.gpsWatchId !== null) {
     stopLiveGpsTracking();
     renderActiveJourneyPanel();
@@ -1482,8 +2094,10 @@ function toggleLiveGpsTracking() {
 
   state.lastGpsSentAt = 0;
   state.lastGpsCoords = null;
+  requestWakeLock();
   state.gpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
+      if (typeof pos.coords.accuracy === "number" && pos.coords.accuracy > 100) return;
       const now = Date.now();
       const lat = pos.coords.latitude;
       const lon = pos.coords.longitude;
@@ -1493,7 +2107,7 @@ function toggleLiveGpsTracking() {
       if (now - state.lastGpsSentAt < 15000 && movedKm < 0.1) return;
       state.lastGpsSentAt = now;
       state.lastGpsCoords = { lat, lon };
-      postJourneyPosition(lat, lon);
+      postJourneyPosition(lat, lon, pos.coords.speed, pos.coords.accuracy);
     },
     (err) => {
       stopLiveGpsTracking();
@@ -1505,7 +2119,9 @@ function toggleLiveGpsTracking() {
 }
 
 function renderActiveJourneyPanel(errorText) {
-  document.getElementById("briefing-gps").disabled = !state.activeJourney;
+  renderJourneyStreetView();
+  document.getElementById("briefing-gps").disabled = !state.activeJourney || Boolean(state.demoDrive);
+  document.getElementById("gps-help").hidden = Boolean(state.activeJourney);
   const statusEl = document.getElementById("journey-status");
   const journey = state.activeJourney;
   if (!journey) {
@@ -1518,7 +2134,9 @@ function renderActiveJourneyPanel(errorText) {
   const progressKm = journey.progressKm || 0;
   const pct = totalKm > 0 ? Math.min(100, Math.round((progressKm / totalKm) * 100)) : 0;
   const currentSamples = journey.aheadSamples || journey.route.samples || [];
-  const activeRisk = worstRiskRank(currentSamples);
+  const demoStage = state.demoDrive?.stage;
+  const activeRisk = demoStage?.risk || worstRiskRank(currentSamples);
+  const riskLabel = `${demoStage ? "Here" : "Ahead"} · ${riskInfo(activeRisk).label}`;
 
   const card = createElement("div", "card journey-card");
   const header = createElement("div", "card-header");
@@ -1530,8 +2148,25 @@ function renderActiveJourneyPanel(errorText) {
       : `${totalKm.toFixed(1)} km · Waiting for an on-route GPS position`)
   );
   header.appendChild(titleWrap);
-  header.appendChild(createRiskBadge(activeRisk));
+  header.appendChild(createRiskBadge(activeRisk, riskLabel));
   card.appendChild(header);
+  if (state.demoDrive) {
+    const banner = createElement("div", "notice notice-warn", "Demo Drive · Simulated GPS and weather");
+    banner.setAttribute("role", "status");
+    card.appendChild(banner);
+    const { stage, warning } = state.demoDrive;
+    const conditions = createElement("p", "demo-conditions", `Sample visibility here: ${stage.visibility} m · ${stage.label} · ${stage.speed} km/h`);
+    conditions.id = "demo-conditions";
+    card.appendChild(conditions);
+    if (!warning && DEMO_STAGES.some(upcoming => upcoming.start > stage.start && upcoming.risk === "VERY_HIGH")) {
+      card.appendChild(createElement("p", "hint", "Very high risk farther ahead on the demo route."));
+    }
+    if (warning) {
+      const notice = createElement("p", "notice notice-warn", warning.message);
+      notice.setAttribute("role", "status");
+      card.appendChild(notice);
+    }
+  }
 
   const track = createElement("div", "progress-track");
   const fill = createElement("div", "progress-fill");
@@ -1555,7 +2190,30 @@ function renderActiveJourneyPanel(errorText) {
 
   actions.appendChild(watchBtn);
   actions.appendChild(gpsBtn);
+  const demoBtn = createElement("button", "btn-secondary", state.demoDrive ? "Restart Demo" : "Demo Drive");
+  demoBtn.type = "button";
+  demoBtn.addEventListener("click", startDemoDrive);
+  actions.appendChild(demoBtn);
+  if (state.demoDrive) {
+    const pause = createElement("button", "btn-secondary", state.demoDrive.paused ? "Resume Demo" : "Pause Demo");
+    pause.type = "button";
+    pause.addEventListener("click", () => {
+      state.demoDrive.paused = !state.demoDrive.paused;
+      renderActiveJourneyPanel();
+    });
+    const exit = createElement("button", "btn-secondary", "Exit Demo");
+    exit.type = "button";
+    exit.addEventListener("click", () => { stopDemoDrive(); renderActiveJourneyPanel(); });
+    actions.append(pause, exit);
+    watchBtn.disabled = true;
+    gpsBtn.disabled = true;
+  }
   card.appendChild(actions);
+
+  if (!state.demoDrive && journey.hasGpsPosition) {
+    const etaText = formatFogEta(journey, currentSamples);
+    if (etaText) card.appendChild(createElement("p", "hint", etaText));
+  }
 
   card.appendChild(createSafetyBox(activeRisk, journey.vehicle));
   const stops = stopSearchPanel(journey.route, currentSamples, progressKm);
@@ -1568,14 +2226,16 @@ function renderActiveJourneyPanel(errorText) {
   }
 
   statusEl.className = "";
-  statusEl.replaceChildren(card, renderJourneyPreview(journey));
+  statusEl.replaceChildren(...(state.demoDrive ? [card] : [card, renderJourneyPreview(journey), routeDirections(journey.route)]));
 }
 
 async function startJourneyFromRoute(routeIndex) {
   if (!state.routeAnalysis) return;
+  stopDemoDrive();
   stopLiveGpsTracking();
   selectAnalyzedRoute(routeIndex);
   activateTab("journey-panel");
+  window.scrollTo({ top: 0, left: 0, behavior: "instant" });
 
   const statusEl = document.getElementById("journey-status");
   statusEl.className = "card empty-state";
@@ -1631,21 +2291,33 @@ async function startJourneyFromRoute(routeIndex) {
   }
 }
 
-async function postJourneyPosition(latitude, longitude) {
+async function postJourneyPosition(latitude, longitude, speedMs = null, accuracyM = null) {
+  if (state.demoDrive) return;
   const journey = state.activeJourney;
   if (!journey) return;
+  if (typeof speedMs === "number" && Number.isFinite(speedMs) && speedMs >= 0) {
+    journey.speedKmh = speedMs * 3.6;
+  }
+
+  const payload = {
+    latitude,
+    longitude,
+    timestamp_iso: new Date().toISOString(),
+  };
+  if (typeof speedMs === "number" && Number.isFinite(speedMs) && speedMs >= 0) {
+    payload.speed_ms = speedMs;
+  }
+  if (typeof accuracyM === "number" && Number.isFinite(accuracyM) && accuracyM >= 0) {
+    payload.accuracy_m = accuracyM;
+  }
 
   try {
     const result = await apiJson(`/journeys/${encodeURIComponent(journey.journey_id)}/position`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        latitude,
-        longitude,
-        timestamp_iso: new Date().toISOString(),
-      }),
+      body: JSON.stringify(payload),
     });
-    if (journey !== state.activeJourney) return;
+    if (journey !== state.activeJourney || state.demoDrive) return;
 
     const originalSamples = journey.route?.samples || [];
     const refreshed = (result.samples || []).map((sample) => {
@@ -1653,7 +2325,9 @@ async function postJourneyPosition(latitude, longitude) {
       return match?.placeName ? { ...sample, placeName: match.placeName } : sample;
     });
 
-    journey.progressKm = result.progress_km || 0;
+    journey.progressKm = Math.max(journey.progressKm || 0, result.progress_km || 0);
+    if (typeof result.speed_kmh === "number") journey.speedKmh = result.speed_kmh;
+    journey.etaMinutes = typeof result.eta_minutes === "number" ? result.eta_minutes : null;
     journey.hasGpsPosition = true;
     journey.aheadSamples = refreshed;
     state.journeyLayer.clearLayers();
@@ -1669,7 +2343,9 @@ async function postJourneyPosition(latitude, longitude) {
     renderActiveJourneyPanel();
   } catch (error) {
     if (journey !== state.activeJourney) return;
-    const message = error.message.includes("within 500 metres")
+    const message = !navigator.onLine || error instanceof TypeError
+      ? "Offline — showing last known fog forecast. Live updates will resume when signal returns."
+      : error.message.includes("within 500 metres")
       ? "You’re outside the planned route. GPS progress updates when your location is within 500 m of the route. Use checkpoint preview to explore the route from here."
       : `Position check failed: ${error.message}`;
     renderActiveJourneyPanel(message);
@@ -1700,8 +2376,9 @@ function renderJourneyPreview(journey) {
     forecast.replaceChildren();
     if (!sample) return;
     const localDate = new Date(sample.expected_arrival_iso).toLocaleDateString([], { month: "short", day: "numeric" });
-    forecast.appendChild(createElement("p", "hint", `Arrival forecast · ${localDate} · ${formatLocalTime(sample.expected_arrival_iso)}`));
+    forecast.appendChild(createElement("p", "hint", `Arrival forecast · ${localDate} · ${formatLocalTime(sample.expected_arrival_iso)} · Open-Meteo visibility prediction`));
     forecast.appendChild(createCheckpointWeather(sample.weather || {}));
+    forecast.appendChild(checkpointStreetView(sample));
     const current = createElement("section", "journey-current-weather");
     current.appendChild(createElement("p", "hint", "Loading current weather at this checkpoint…"));
     forecast.appendChild(current);
@@ -1714,7 +2391,7 @@ function renderJourneyPreview(journey) {
       const stamp = new Date(weather.timestamp_iso);
       const time = Number.isNaN(stamp.getTime()) ? "Time unavailable" : stamp.toLocaleString();
       current.replaceChildren(
-        createElement("p", "hint", `Current weather · ${time} · your timezone · Open-Meteo model estimate`),
+        createElement("p", "hint", `Current weather · ${time} · your timezone · Visibility from nearby airport reports; other readings from Open-Meteo`),
         createCheckpointWeather(weather)
       );
     }).catch(() => {
@@ -1750,12 +2427,13 @@ function createCheckpointWeather(weather) {
 }
 
 function sendBrowserGpsPosition() {
+  if (state.demoDrive) return;
   if (!("geolocation" in navigator)) {
     renderActiveJourneyPanel("Browser geolocation is unavailable. You can still preview route checkpoints.");
     return;
   }
   navigator.geolocation.getCurrentPosition(
-    (pos) => postJourneyPosition(pos.coords.latitude, pos.coords.longitude),
+    (pos) => postJourneyPosition(pos.coords.latitude, pos.coords.longitude, pos.coords.speed, pos.coords.accuracy),
     (err) => renderActiveJourneyPanel(`GPS unavailable (${err.message}). You can still preview route checkpoints.`),
     { enableHighAccuracy: true, timeout: 5000 }
   );
@@ -1777,7 +2455,9 @@ async function handleRouteSubmit(event) {
     if (Number.isNaN(departureDate.getTime())) {
       throw new Error("Please select a valid departure date and time.");
     }
-    const [originPlace, destPlace] = await Promise.all([geocodePlace(originText), geocodePlace(destText)]);
+    const [originPlace, destPlace] = await Promise.all([
+      geocodePlace(originText, "origin-query"), geocodePlace(destText, "destination-query"),
+    ]);
 
     const analysis = await apiJson("/routes/compare", {
       method: "POST",
@@ -1800,6 +2480,7 @@ async function handleRouteSubmit(event) {
     rememberRoute(originPlace, destPlace, vehicle);
     state.stopLayer?.clearLayers();
     document.getElementById("export-briefing").disabled = !analysis.routes.length;
+    document.getElementById("export-help").hidden = Boolean(analysis.routes.length);
 
     enrichRouteCheckpointNames(state.routeAnalysis, 0);
     drawRouteComparisonOnMap(state.routeAnalysis, 0);
@@ -1849,7 +2530,7 @@ function renderRecentRoutes() {
   if (!list) return;
   const rows = recentRoutes();
   list.replaceChildren();
-  if (!rows.length) list.appendChild(createElement("p", "hint", "Compare a route to save it here for next time."));
+  if (!rows.length) list.appendChild(createElement("p", "hint", "No recent or saved routes."));
   for (const row of rows) {
     const entry = createElement("div", "saved-route");
     const check = createElement("button", "btn-secondary", `${row.bookmarked ? "Saved" : "Recent"} · ${row.name} · Check now`);
@@ -2037,13 +2718,10 @@ function renderFogWatch() {
   for (const button of document.querySelectorAll("[data-visibility-limit]")) {
     button.setAttribute("aria-pressed", String(Number(button.dataset.visibilityLimit) === fogWatch.threshold));
   }
-  const voice = document.getElementById("voice-toggle").checked;
+  const voice = document.getElementById("voice-language").value !== "off";
   const notifications = state.notificationsEnabled && window.Notification?.permission === "granted";
   document.getElementById("watch-voice").setAttribute("aria-pressed", String(voice));
   document.getElementById("watch-notifications").setAttribute("aria-pressed", String(notifications));
-  document.getElementById("watch-status").textContent = fogWatch.enabled
-    ? `Checks route visibility below ${fogWatch.threshold / 1000} km when the app receives a journey position.`
-    : "Turn on to receive alerts about low visibility ahead during a journey.";
 }
 
 function checkFogWatch(journey, samples) {
@@ -2052,10 +2730,11 @@ function checkFogWatch(journey, samples) {
     fogWatch.journeyId = journey.journey_id;
     fogWatch.activeWarning = false;
   }
-  const known = samples.filter(sample => Number.isFinite(sample.weather?.visibility));
+  const ahead = samples.filter(sample => sample.distance_km > journey.progressKm);
+  const known = ahead.filter(sample => Number.isFinite(sample.weather?.visibility));
   const upcoming = known.find(sample => sample.weather.visibility < fogWatch.threshold);
   if (!upcoming) {
-    if (known.length && known.length === samples.length) fogWatch.activeWarning = false;
+    if (known.length === ahead.length) fogWatch.activeWarning = false;
     return;
   }
   if (fogWatch.activeWarning) return;
@@ -2063,7 +2742,7 @@ function checkFogWatch(journey, samples) {
   const message = `Visibility is estimated below ${fogWatch.threshold / 1000} km near ${upcoming.placeName || "an upcoming checkpoint"}.`;
   state.alertHistory.unshift({ kind: "FOG_WATCH", message, time: formatLocalTime(new Date().toISOString()) });
   renderAlertsFeed();
-  speakAlert(message);
+  speakAlert(message, "FOG_WATCH", { threshold: fogWatch.threshold / 1000, place: upcoming.placeName });
   showBrowserNotification("FogSafe | Fog watch", message);
 }
 
@@ -2071,7 +2750,7 @@ function renderRouteSummary(samples, live = false) {
   const summary = document.getElementById("route-summary");
   const note = document.getElementById("route-summary-status");
   note.textContent = samples.length
-    ? (live ? "Remaining checkpoints" : "Forecast at checkpoint arrival times")
+    ? (live && state.demoDrive ? "DEMO · Simulated fog at remaining checkpoints" : live ? "Remaining checkpoints" : "Forecast at checkpoint arrival times")
     : (live ? "No checkpoints ahead." : "Plan a route to see visibility at its checkpoints.");
   summary.replaceChildren(...samples.map((sample, index) => {
     const row = createElement("li");
@@ -2084,6 +2763,17 @@ function renderRouteSummary(samples, live = false) {
     row.append(dot, createElement("strong", "", sample.placeName || `Checkpoint ${index + 1}`), reading);
     return row;
   }));
+  const track = summary.parentElement;
+  track.querySelector(".route-vehicle-rail")?.remove();
+  if (samples.length > 1) {
+    const vehicle = live ? state.activeJourney?.vehicle : state.routeAnalysis?.vehicle;
+    const symbols = { car: "directions_car", bike: "two_wheeler", truck: "local_shipping" };
+    const rail = createElement("span", "route-vehicle-rail");
+    rail.setAttribute("aria-hidden", "true");
+    const icon = createElement("span", "route-travel-vehicle material-symbols-outlined", symbols[vehicle] || symbols.car);
+    rail.appendChild(icon);
+    track.appendChild(rail);
+  }
 }
 
 function wireForms() {
@@ -2101,12 +2791,36 @@ function wireForms() {
       renderFogWatch();
     });
   }
-  document.getElementById("watch-voice").addEventListener("click", () => {
-    const voice = document.getElementById("voice-toggle");
-    voice.checked = !voice.checked;
+  const voiceLanguage = document.getElementById("voice-language");
+  const voicePreferenceKey = "fogsafe-voice-language";
+  const voiceMutedKey = "fogsafe-voice-muted";
+  let lastVoiceLanguage = voiceLanguage.value;
+  try {
+    const saved = localStorage.getItem(voicePreferenceKey);
+    if (saved !== "off" && Array.from(voiceLanguage.options).some(option => option.value === saved)) lastVoiceLanguage = saved;
+    voiceLanguage.value = localStorage.getItem(voiceMutedKey) === "true" ? "off" : lastVoiceLanguage;
+  } catch {
+    // Voice language is still available when storage is blocked.
+  }
+  const applyVoiceSelection = (preview) => {
+    const muted = voiceLanguage.value === "off";
+    if (!muted) lastVoiceLanguage = voiceLanguage.value;
+    try {
+      localStorage.setItem(voicePreferenceKey, lastVoiceLanguage);
+      localStorage.setItem(voiceMutedKey, String(muted));
+    } catch {
+      // Keep the selection for this page when storage is blocked.
+    }
+    document.getElementById("voice-status").hidden = true;
+    if (muted) stopVoicePlayback();
+    else if (preview) speakAlert("You’re hearing the English voice for FogSafe alerts.", "PREVIEW");
     renderFogWatch();
+  };
+  voiceLanguage.addEventListener("change", () => applyVoiceSelection(true));
+  document.getElementById("watch-voice").addEventListener("click", () => {
+    voiceLanguage.value = voiceLanguage.value === "off" ? lastVoiceLanguage : "off";
+    applyVoiceSelection(false);
   });
-  document.getElementById("voice-toggle").addEventListener("change", renderFogWatch);
   document.getElementById("watch-notifications").addEventListener("click", toggleNotifications);
   document.getElementById("export-briefing").addEventListener("click", exportRouteBriefing);
   document.getElementById("briefing-gps").addEventListener("click", () => {
@@ -2149,6 +2863,46 @@ function wireForms() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  for (const field of ["origin-query", "destination-query"]) {
+    const input = document.getElementById(field);
+    const chooseField = () => {
+      state.mapPickField = field;
+      document.querySelectorAll(".route-map-pick").forEach(button =>
+        button.setAttribute("aria-pressed", String(button.dataset.mapField === field)));
+      document.getElementById("route-map-status").textContent =
+        `Tap the map to fill ${field === "origin-query" ? "Origin" : "Destination"}, or type a place name.`;
+    };
+    input.addEventListener("focus", chooseField);
+    input.addEventListener("click", chooseField);
+  }
+  document.querySelectorAll(".route-map-pick").forEach(button => {
+    button.addEventListener("click", () => {
+      const field = button.dataset.mapField;
+      state.mapPickField = state.mapPickField === field ? null : field;
+      document.querySelectorAll(".route-map-pick").forEach(item =>
+        item.setAttribute("aria-pressed", String(item.dataset.mapField === state.mapPickField)));
+      document.getElementById("route-map-status").textContent = state.mapPickField
+        ? `Select a point on the map for your ${field === "origin-query" ? "origin" : "destination"}.`
+        : "Map selection cancelled.";
+      if (state.mapPickField) {
+        document.getElementById("map").scrollIntoView({ block: "center", behavior: "smooth" });
+        document.getElementById("map").focus({ preventScroll: true });
+      }
+    });
+  });
+  document.getElementById("emergency-button").addEventListener("click", () => {
+    const details = document.getElementById("emergency-details");
+    details.hidden = !details.hidden;
+    document.getElementById("emergency-button").setAttribute("aria-expanded", String(!details.hidden));
+  });
+  document.getElementById("copy-emergency").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText("112");
+      document.getElementById("emergency-status").textContent = "112 copied.";
+    } catch {
+      document.getElementById("emergency-status").textContent = "Dial 112 on your phone.";
+    }
+  });
   document.getElementById("departure-shortcuts").addEventListener("click", event => {
     const button = event.target.closest("[data-delay]");
     if (!button) return;
@@ -2246,7 +3000,7 @@ function setupPlaceSuggestions(id) {
     timer = setTimeout(async () => {
       controller = new AbortController();
       try {
-        const response = await fetch(`https://geocoding-api.open-meteo.com/v1/search?${new URLSearchParams({ name: query, count: "6", language: "en", format: "json" })}`, { signal: controller.signal });
+        const response = await fetch(`https://geocoding-api.open-meteo.com/v1/search?${new URLSearchParams({ name: placeSearchName(query), count: "6", language: "en", format: "json" })}`, { signal: controller.signal });
         if (!response.ok) throw new Error("Place search unavailable");
         const data = await response.json();
         if (input.value.trim() !== query) return;
@@ -2262,7 +3016,7 @@ function setupPlaceSuggestions(id) {
           option.addEventListener("click", () => select({ name, latitude: place.latitude, longitude: place.longitude }));
           list.appendChild(option);
         });
-        if (!list.children.length) list.appendChild(createElement("p", "search-status", "No places found. Try a longer name."));
+        if (!list.children.length) list.appendChild(createElement("p", "search-status", "No matching places found. Try an alternate spelling or a nearby town."));
         list.hidden = false;
         input.setAttribute("aria-expanded", "true");
       } catch (error) {

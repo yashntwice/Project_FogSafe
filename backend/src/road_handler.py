@@ -23,7 +23,7 @@ def response(status, data):
 
 def _weather(location, when, delays=()):
     try:
-        rows = weather_series(location)
+        rows = weather_series(location, airport_visibility=False)
         current = weather_at(rows, when)
         if delays:
             current["later_risks"] = [
@@ -38,7 +38,7 @@ def _weather(location, when, delays=()):
 def _outlook(point):
     now = datetime.now(UTC)
     try:
-        rows = weather_series(point)
+        rows = weather_series(point, airport_visibility=False)
         current = weather_at(rows, now)
         later = [weather_at(rows, now + timedelta(hours=hour)) for hour in range(1, 7)]
         rank = LEVELS.get(current["risk_state"])
@@ -99,6 +99,10 @@ def analyze_route(route, departure, delays=()):
     advice = {"departure_advice": _departure_advice(samples, departure, delays)} if delays else {}
     return {"geometry": route["geometry"], "distance_km": route["distance"] / 1000,
             "duration_mins": route["duration"] / 60, "timing_method": timing_method,
+            "directions": [{"road": step.get("name") or step.get("ref") or "",
+                            "distance_m": step.get("distance", 0), "duration_seconds": step.get("duration", 0),
+                            "maneuver": step.get("maneuver", {}), "exit": step.get("exits")}
+                           for step in steps],
             "samples": samples, **exposure(samples), **advice}
 
 
@@ -113,7 +117,7 @@ def _routes(data):
                    if departure + timedelta(minutes=delay) <= horizon) if data.get("compare_departures") is True else ()
     routes = [analyze_route(route, departure, delays) for route in road_routes(origin, destination)]
     return {"origin": origin, "destination": destination, "departure_iso": departure.isoformat(), "routes": routes,
-            "advisory": "Visibility thresholds are prototype estimates. Review road conditions and official travel guidance."}
+            "advisory": "Route colors predict visibility at checkpoint arrival times using Open-Meteo. Current-condition reports use nearby airport observations. Review local road conditions and official guidance."}
 
 
 def _stored(data):
@@ -128,8 +132,11 @@ def _journey(journey_id):
 
 
 def _position(journey, data):
-    """Require a recent GPS point near route geometry before estimating distance ahead."""
+    """Require a recent, accurate GPS point near route geometry before estimating distance ahead."""
     position = coordinate(data)
+    accuracy_m = data.get("accuracy_m")
+    if accuracy_m is not None and float(accuracy_m) > 100:
+        raise ValueError("GPS accuracy must be 100 metres or better")
     stamp = parse_timestamp(data["timestamp_iso"])
     age = (datetime.now(UTC) - stamp).total_seconds()
     if age < -60 or age > 120:
@@ -140,6 +147,7 @@ def _position(journey, data):
     if distance_km(coords[index], current) > 0.5:
         raise ValueError("Position must be within 500 metres of the planned route")
     progress = sum(distance_km(a, b) for a, b in zip(coords[:index], coords[1:index + 1]))
+    progress = max(float(journey.get("progress_km") or 0), progress)
     zones = [sample for sample in journey["route"]["samples"]
              if sample["distance_km"] >= progress and sample["weather"]["risk_state"] in ("HIGH", "VERY_HIGH")]
     return position, progress, zones
@@ -182,21 +190,20 @@ def lambda_handler(event, context):
                 weather = weather_at(rows, now)
                 snapshot = {"location_id": f"{location['latitude']:.4f},{location['longitude']:.4f}",
                             "location": location, "weather": weather}
-                if params.get("include_observation") == "1":
-                    snapshot["airport_observation"] = airport_observation(location)
+                snapshot["airport_observation"] = weather.get("airport_observation", {"status": "NO_RECENT_OBSERVATION"})
                 table("ROAD_WEATHER_TABLE").put_item(Item=_stored(snapshot))
                 if params.get("include_forecast") != "1":
                     return response(200, snapshot)
-            forecast = [weather_at(rows, now + timedelta(hours=hour)) for hour in range(24)]
+            forecast = [weather_at(rows, now + timedelta(hours=hour), forecast=True) for hour in range(24)]
             current_rank = LEVELS.get(forecast[0]["risk_state"])
             deterioration = current_rank is not None and LEVELS.get(forecast[1]["risk_state"], -1) > current_rank
             improvement = next((row["timestamp_iso"] for row in forecast[1:]
                                 if current_rank is not None and 0 <= LEVELS.get(row["risk_state"], -1) < current_rank), None)
             return response(200, {**snapshot, "forecast": forecast,
-                                  "day_timeline": [weather_at(rows, now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour)) for hour in range(-24, 48)],
+                                  "day_timeline": [weather_at(rows, now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=hour), forecast=True) for hour in range(-24, 48)],
                                   "deterioration_next_hour": deterioration,
                                   "potential_improvement_iso": improvement,
-                                  "method": "VISIBILITY_RULES_ON_PROVIDER_FORECAST"})
+                                  "method": "AIRPORT_VISIBILITY_WITH_OPEN_METEO_WEATHER"})
         if route in ("POST /routes/analyze", "POST /routes/compare", "POST /journeys"):
             data = _body(event)
             analysis = _routes(data)
@@ -219,18 +226,27 @@ def lambda_handler(event, context):
         if route == "POST /journeys/{journey_id}/position":
             data = _body(event)
             position, progress, zones = _position(journey, data)
+            raw_speed = data.get("speed_ms")
+            speed_kmh = round(float(raw_speed) * 3.6, 1) if raw_speed is not None and float(raw_speed) >= 0 else None
             # Refresh weather at remaining sample points using the current time.
             ahead = [sample for sample in journey["route"]["samples"] if sample["distance_km"] >= progress]
             with ThreadPoolExecutor(max_workers=8) as pool:
                 refreshed = list(pool.map(_outlook, ahead))
-            zones = [point for point in refreshed if point["weather"]["risk_state"] in ("HIGH", "VERY_HIGH")]
+            zones = [point for point in refreshed
+                     if point["distance_km"] > progress and point["weather"]["risk_state"] in ("HIGH", "VERY_HIGH")]
             alert = None
             advisories = []
+            eta_minutes = None
             if zones:
                 zone = zones[0]
-                distance = round(zone["distance_km"] - progress, 1)
-                alert = _alert(journey, "UPCOMING_FOG_ZONE", f"Reduced visibility is estimated near a route sample approximately {distance} km ahead. Adjust speed and following distance for conditions.", str(zone["distance_km"]))
-                advisories.append(alert)
+                distance = round(max(0.1, zone["distance_km"] - progress), 1)
+                if speed_kmh and speed_kmh >= 5:
+                    eta_minutes = max(1, round((distance / speed_kmh) * 60))
+                    eta_suffix = f" (~{eta_minutes} min at {round(speed_kmh)} km/h)"
+                else:
+                    eta_suffix = ""
+                alert = _alert(journey, "UPCOMING_FOG_ZONE", f"Reduced visibility is estimated near a route sample approximately {distance} km ahead{eta_suffix}. Adjust speed and following distance for conditions.", str(zone["distance_km"]))
+                advisories.append({**alert, "distance_km": distance, "eta_minutes": eta_minutes})
             if any(point.get("deterioration_next_hour") for point in refreshed):
                 advisories.append(_alert(journey, "WEATHER_DETERIORATION", "Visibility is forecast to deteriorate near remaining route samples during the next hour.", datetime.now(UTC).strftime("%Y%m%d%H")))
             improvements = [point["potential_improvement_iso"] for point in refreshed if point.get("potential_improvement_iso")]
@@ -238,9 +254,9 @@ def lambda_handler(event, context):
                 improvement = max(improvements)
                 advisories.append(_alert(journey, "DEPARTURE_TIME", f"Forecast visibility may improve at some remaining route samples by {improvement}. Review the full route forecast before changing departure time.", improvement))
             table("ROAD_JOURNEYS_TABLE").update_item(Key={"journey_id": journey_id},
-                UpdateExpression="SET last_position = :position, position_timestamp = :stamp, remaining_weather = :weather",
-                ExpressionAttributeValues={":position": _stored(position), ":stamp": parse_timestamp(data["timestamp_iso"]).isoformat(), ":weather": _stored(refreshed)})
-            return response(200, {"progress_km": progress, "samples": refreshed, "alerts": advisories})
+                UpdateExpression="SET last_position = :position, position_timestamp = :stamp, progress_km = :progress, remaining_weather = :weather",
+                ExpressionAttributeValues={":position": _stored(position), ":stamp": parse_timestamp(data["timestamp_iso"]).isoformat(), ":progress": _stored(progress), ":weather": _stored(refreshed)})
+            return response(200, {"progress_km": progress, "samples": refreshed, "alerts": advisories, "speed_kmh": speed_kmh, "eta_minutes": eta_minutes})
         raise ApiError(404, "Route not found")
     except ApiError as error:
         return response(error.status, {"error": str(error)})
